@@ -1,0 +1,8 @@
+{
+  "name": "Kampus Quest v4: D3 Administrasi Bisnis",
+  "description": "Simulasi kuliah polinema 3D D3 Administrasi Bisnis \u0026 Perpajakan dengan sistem KRS, semester, fasilitas kampus, bank soal diperluas, visual 3D dinamis, dan audio prosedural.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

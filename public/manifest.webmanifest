@@ -1,0 +1,18 @@
+{
+  "name": "Kampus Quest v4: D3 Administrasi Bisnis Polinema",
+  "short_name": "Kampus Quest",
+  "description": "Simulasi kuliah 3D D3 Administrasi Bisnis Politeknik Negeri Malang dengan kelas interaktif, Lab Excel live, mabar kode khusus, dan Wisuda Graha Polinema.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#dff1fb",
+  "theme_color": "#132a52",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}
