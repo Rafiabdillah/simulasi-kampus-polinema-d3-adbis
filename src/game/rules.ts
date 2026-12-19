@@ -733,7 +733,8 @@ export function closeSemester(st: SaveState, courses: CourseRef[]): string {
     const c = courses.find((x) => x.id === id);
     if (!c) return;
     const fs = finalScore(sem, id);
-    const pct = fs != null ? fs : st.best[id] != null ? (st.best[id] / QUESTIONS_PER_EXAM) * 100 : 0;
+    // Komponen belum lengkap = tidak lulus; kuis latihan (st.best) tidak jadi pengganti.
+    const pct = fs != null ? fs : 0;
     const g = gradeFromPct(pct);
     pts += g.pts * c.sks;
     sks += c.sks;

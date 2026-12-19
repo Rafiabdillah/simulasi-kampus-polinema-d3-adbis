@@ -2682,7 +2682,7 @@ function closeSemester(st,courses){
   var pts=0,sks=0,grades={},retake=[];
   sem.krs.forEach(function(id){
     var c=courses.filter(function(x){return x.id===id})[0];if(!c)return;
-    var fs=finalScore(sem,id),pct=fs!=null?fs:(st.best[id]!=null?st.best[id]/QUESTIONS_PER_EXAM*100:0);
+    var fs=finalScore(sem,id),pct=fs!=null?fs:0;/* komponen belum lengkap = tidak lulus; kuis latihan tidak jadi pengganti */
     var g=gradeFromPct(pct);pts+=g.pts*c.sks;sks+=c.sks;grades[id]={l:g.l,pts:g.pts,sks:c.sks};
     if(pct>=PASS_MIN_PCT){st.final[id]=pct}
     else{delete st.final[id];delete st.best[id];delete st.scores[id];delete st.attempts[id];retake.push(id)}
@@ -2729,13 +2729,19 @@ function gradeOf(id){
   if(state.final[id]!=null)return gradeFromPct(state.final[id]);
   var b=bestOf(id);return b==null?null:gradeFromCorrect(b);
 }
+/* Nilai resmi: hanya dari nilai berbobot semester berjalan atau semester yang sudah ditutup. Kuis latihan TIDAK dihitung. */
+function officialGradeOf(id){
+  if(state.sem.krs.indexOf(id)>-1){var fs=finalScore(state.sem,id);if(fs!=null)return gradeFromPct(fs)}
+  if(state.final[id]!=null)return gradeFromPct(state.final[id]);
+  return null;
+}
 function stars(id){var g=gradeOf(id);if(!g)return 0;return g.minPct>=90?3:(g.minPct>=PASS_MIN_PCT?2:1)}
-function isDone(id){return stars(id)>=2}
+function isDone(id){var g=officialGradeOf(id);return !!g&&g.minPct>=PASS_MIN_PCT}
 function calcAcademic(){
   var totalSks=0,earnedSks=0,attemptedSks=0,bobotSum=0,completed=0,totalStars=0;
   COURSES.forEach(function(c){
     totalSks+=c.sks;
-    var st=stars(c.id),g=gradeOf(c.id);
+    var st=stars(c.id),g=officialGradeOf(c.id);
     totalStars+=st;
     if(g){bobotSum+=g.pts*c.sks;attemptedSks+=c.sks;if(g.minPct>=PASS_MIN_PCT){earnedSks+=c.sks;completed++}}
   });

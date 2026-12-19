@@ -85,6 +85,9 @@ import {
   sameAnswer,
   sanitizeImport,
   semDefault,
+  COMPONENT_WEIGHTS,
+  GRADE_SCALE,
+  QUESTIONS_PER_EXAM,
   sksLimit,
   startRemedial,
   submitWork,
@@ -1014,3 +1017,92 @@ test('Hero character presets match male varsity and female hoodie-plaid silhouet
 });
 
 
+
+// ---------------------------------------------------------------------------
+// Regresi: kuis latihan tidak boleh menggantikan nilai resmi semester.
+// Bug 1: Sidang/Wisuda terbuka di minggu 1 hanya dengan kuis latihan 3/5.
+// Bug 2: remedial dibatalkan -> nilai komponen hilang -> lulus lewat kuis latihan.
+// ---------------------------------------------------------------------------
+function extractFn(src: string, name: string): string {
+  const start = src.indexOf('function ' + name + '(');
+  assert.ok(start > -1, 'index.html harus punya function ' + name);
+  let i = src.indexOf('{', start);
+  let depth = 0;
+  for (; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(start, i + 1);
+  }
+  throw new Error('kurung tidak seimbang di ' + name);
+}
+
+function loadHtmlGradeLogic(state: SaveState) {
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  const code = ['attendancePct', 'finalScore', 'gradeFromPct', 'officialGradeOf', 'isDone', 'closeSemester']
+    .map((n) => extractFn(html, n))
+    .join('\n');
+  const ctx: Record<string, unknown> = {
+    state,
+    COMPONENT_WEIGHTS,
+    GRADE_SCALE,
+    PASS_MIN_PCT,
+    SEM_WEEKS,
+    QUESTIONS_PER_EXAM,
+    semDefault,
+  };
+  vm.createContext(ctx);
+  vm.runInContext(
+    code + '\nthis.api={officialGradeOf:officialGradeOf,isDone:isDone,closeSemester:closeSemester};',
+    ctx,
+  );
+  return ctx.api as {
+    officialGradeOf: (id: string) => { l: string; minPct: number } | null;
+    isDone: (id: string) => boolean;
+    closeSemester: (st: SaveState, courses: CourseRef[]) => string;
+  };
+}
+
+function freshSave(): SaveState {
+  return { name: 'T', nim: '1', scores: {}, best: {}, attempts: {}, final: {}, sem: semDefault(), capstoneDone: false };
+}
+
+test('regresi bug 1: kuis latihan di minggu 1 tanpa KRS tidak menghitung matkul selesai', () => {
+  const st = freshSave();
+  SAMPLE_COURSES.forEach((c) => {
+    st.best[c.id] = 3;
+    st.scores[c.id] = 2;
+  });
+  const api = loadHtmlGradeLogic(st);
+  SAMPLE_COURSES.forEach((c) => {
+    assert.equal(api.officialGradeOf(c.id), null, c.id + ' tidak boleh punya nilai resmi dari kuis latihan');
+    assert.equal(api.isDone(c.id), false, c.id + ' tidak boleh dianggap selesai');
+  });
+});
+
+test('regresi bug 2: komponen UAS hilang (remedial dibatalkan) = tidak lulus, bukan fallback kuis latihan', () => {
+  const full = { kuis: 40, tugas: 40, proyek: 40, uts: 40 };
+  for (const impl of ['html', 'rules'] as const) {
+    const st = freshSave();
+    st.sem.week = SEM_WEEKS;
+    st.sem.krs = ['eng'];
+    st.sem.att.eng = { hadir: 15, total: 15 };
+    st.sem.comp.eng = { ...full }; // uas sengaja tidak ada
+    st.best.eng = 4; // 80% di kuis latihan
+    const err = impl === 'html' ? loadHtmlGradeLogic(st).closeSemester(st, SAMPLE_COURSES) : closeSemester(st, SAMPLE_COURSES);
+    assert.equal(err, '', impl);
+    assert.equal(st.final.eng, undefined, impl + ': tidak boleh lulus lewat kuis latihan');
+    assert.ok(st.sem.retake.includes('eng'), impl + ': harus masuk daftar mengulang');
+  }
+});
+
+test('regresi: jalur jujur tetap lulus dan dihitung selesai setelah semester ditutup', () => {
+  const st = freshSave();
+  st.sem.week = SEM_WEEKS;
+  st.sem.krs = ['eng'];
+  st.sem.att.eng = { hadir: 15, total: 15 };
+  st.sem.comp.eng = { kuis: 80, tugas: 80, proyek: 80, uts: 80, uas: 80 };
+  const api = loadHtmlGradeLogic(st);
+  assert.equal(api.isDone('eng'), true, 'nilai berbobot >= 60 dihitung selesai sebelum tutup semester');
+  assert.equal(api.closeSemester(st, SAMPLE_COURSES), '');
+  assert.ok(st.final.eng >= PASS_MIN_PCT);
+  assert.equal(api.isDone('eng'), true, 'tetap selesai lewat state.final');
+});
