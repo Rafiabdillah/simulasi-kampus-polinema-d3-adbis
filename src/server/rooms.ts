@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   CASE_BANK,
   COURSE_LABELS,
@@ -31,7 +33,9 @@ export type PlayerInteractKind =
   | 'love'
   | 'couple_sit';
 export type PlayerEmote = 'wave' | 'cheer' | 'dance' | 'clap' | 'study' | 'coffee' | 'sit' | 'love' | 'flower';
-export type MiniGameKind = 'basket' | 'kantin' | 'typing' | 'futsal';
+export type MiniGameKind = 'basket' | 'kantin' | 'typing' | 'futsal' | 'perahu' | 'pasar_malam';
+export type RoomVisibility = 'public' | 'private';
+export type ProjectRoleKey = 'finance' | 'marketing' | 'ops';
 
 export interface PlayerAvatar {
   style: AvatarStyle;
@@ -55,13 +59,17 @@ export interface RoomPlayer {
   ready: boolean;
   connected: boolean;
   x: number;
+  y: number;
   z: number;
+  vy: number;
+  grounded: boolean;
   face: number;
   zone: string;
   building: string;
   activity: string;
   sitting: boolean;
   vehicle: string;
+  passengerOf: string | null;
   partnerId: string | null;
   coupleHearts: number;
   emote: string;
@@ -70,7 +78,10 @@ export interface RoomPlayer {
   streak: number;
   lastGain: number;
   lastCorrect: boolean | null;
+  isMentor: boolean;
+  mentorCourses: string[];
   joinedAt: number;
+  lastMoveAt: number;
 }
 
 export interface PublicPlayer {
@@ -83,13 +94,17 @@ export interface PublicPlayer {
   ready: boolean;
   connected: boolean;
   x: number;
+  y: number;
   z: number;
+  vy: number;
+  grounded: boolean;
   face: number;
   zone: string;
   building: string;
   activity: string;
   sitting: boolean;
   vehicle: string;
+  passengerOf: string | null;
   partnerId: string | null;
   coupleHearts: number;
   emote: string;
@@ -97,6 +112,8 @@ export interface PublicPlayer {
   streak: number;
   lastGain: number;
   lastCorrect: boolean | null;
+  isMentor: boolean;
+  mentorCourses: string[];
   answered: boolean;
 }
 
@@ -260,10 +277,125 @@ export interface PublicStudy {
   explanation?: string;
 }
 
+export interface ProjectRoleState {
+  role: ProjectRoleKey;
+  title: string;
+  courseId: string;
+  assigneeId: string | null;
+  assigneeName: string;
+  question: CaseQuestion;
+  completed: boolean;
+  completedBy: string | null;
+}
+
+export interface ActiveProject {
+  id: string;
+  templateId: string;
+  title: string;
+  subtitle: string;
+  starterId: string;
+  starterName: string;
+  roles: ProjectRoleState[];
+  finished: boolean;
+  rewardGrantId: string;
+  claimedBy: string[];
+  startedAt: number;
+}
+
+export interface PublicProjectRole {
+  role: ProjectRoleKey;
+  title: string;
+  courseId: string;
+  assigneeId: string | null;
+  assigneeName: string;
+  question: PublicCaseQuestion | null;
+  completed: boolean;
+  completedBy: string | null;
+  correctDisplay?: string;
+  explanation?: string;
+}
+
+export interface PublicProject {
+  id: string;
+  templateId: string;
+  title: string;
+  subtitle: string;
+  starterId: string;
+  starterName: string;
+  roles: PublicProjectRole[];
+  finished: boolean;
+  rewardGrantId: string;
+  claimedBy: string[];
+}
+
+export interface RelayCheckpoint {
+  idx: number;
+  name: string;
+  x: number;
+  z: number;
+  reachedBy: string[];
+}
+
+export interface ActiveRelay {
+  id: string;
+  templateId: string;
+  title: string;
+  mode: 'foot' | 'convoy';
+  starterId: string;
+  starterName: string;
+  checkpoints: RelayCheckpoint[];
+  currentIdx: number;
+  deadlineAt: number;
+  finished: boolean;
+  success: boolean;
+  rewardGrantId: string;
+  claimedBy: string[];
+}
+
+export interface PublicRelay {
+  id: string;
+  templateId: string;
+  title: string;
+  mode: 'foot' | 'convoy';
+  starterId: string;
+  starterName: string;
+  checkpoints: RelayCheckpoint[];
+  currentIdx: number;
+  deadlineAt: number;
+  finished: boolean;
+  success: boolean;
+  rewardGrantId: string;
+  claimedBy: string[];
+}
+
+export interface RoomBoost {
+  id: string;
+  kind: 'kopma_treat';
+  fromId: string;
+  fromName: string;
+  energyBonus: number;
+  expiresAt: number;
+  claimedBy: string[];
+}
+
+export interface PublicRoomSummary {
+  code: string;
+  title: string;
+  visibility: RoomVisibility;
+  playerCount: number;
+  maxPlayers: number;
+  courseId: string;
+  courseLabel: string;
+  mentorCount: number;
+  activeMode: string;
+}
+
 export interface RoomConfig {
   courseId: string;
   roundCount: number;
   roundSec: number;
+  visibility: RoomVisibility;
+  roomTitle: string;
 }
 
 export interface GameRoom {
@@ -291,7 +423,11 @@ export interface GameRoom {
   activeDuel: ActiveDuel | null;
   activeMiniGame: ActiveMiniGame | null;
   activeStudy: ActiveStudy | null;
+  activeProject: ActiveProject | null;
+  activeRelay: ActiveRelay | null;
+  roomBoost: RoomBoost | null;
   interactCooldowns: Map<string, number>;
+  grantedRewards?: Record<string, { source: string; issuedAt: number }>;
 }
 
 export interface PublicRoomSnapshot {
@@ -314,6 +450,9 @@ export interface PublicRoomSnapshot {
   activeDuel: PublicActiveDuel | null;
   activeMiniGame: PublicMiniGame | null;
   activeStudy: PublicStudy | null;
+  activeProject: PublicProject | null;
+  activeRelay: PublicRelay | null;
+  roomBoost: RoomBoost | null;
 }
 
 export const ROOM_COLORS = [
@@ -380,27 +519,27 @@ export function sanitizeBuildingId(raw: unknown): string {
 }
 
 export const WORLD_QUEST_ZONES: Array<{ landmark: string; x: number; z: number; courses: string[] }> = [
-  { landmark: 'Gedung AA · Kantor Pusat & BAAK', x: 0, z: -4.4, courses: ['civ', 'sdm', 'lap'] },
-  { landmark: 'Bundaran Plaza Polinema', x: 0, z: 21.2, courses: ['capstone', 'pri', 'eth'] },
-  { landmark: 'Koridor Lab Komputer Blok AE', x: 0, z: -27.5, courses: ['web', 'tax', 'lap'] },
-  { landmark: 'Pelataran Graha Polinema', x: -24.5, z: 14, courses: ['evt', 'pri', 'eng'] },
-  { landmark: 'Masjid Raya An-Nur Polinema', x: -16.5, z: 36.5, courses: ['eth', 'civ', 'pri'] },
-  { landmark: 'Kantin & Kopma Polinema', x: 18, z: 32.2, courses: ['rit', 'mkt', 'man'] },
-  { landmark: 'Koridor Gedung AB', x: -22, z: -3.5, courses: ['civ', 'eth', 'eng'] },
-  { landmark: 'Studio Gedung AC', x: 24, z: 14.5, courses: ['mkt', 'rit', 'evt'] },
-  { landmark: 'Pos Satpam · Gerbang Polinema', x: -10.2, z: 44.0, courses: ['civ', 'eth', 'pri'] },
-  { landmark: 'Halte Kampus · Jl. Soekarno-Hatta', x: 11.8, z: 45.2, courses: ['mkt', 'rit', 'eng'] },
-  { landmark: 'Graha Pustaka · Perpustakaan Pusat', x: -24, z: -50, courses: ['lap', 'web', 'eng'] },
-  { landmark: 'Danau Ekosistem & Jembatan Cinta', x: 20, z: -58, courses: ['eth', 'evt', 'pri'] },
-  { landmark: 'Polinema Sport Center · Lapangan Futsal', x: -64, z: -12, courses: ['sdm', 'man', 'pri'] },
-  { landmark: 'Gedung BIZHUB · Inkubator Bisnis', x: 64, z: -6, courses: ['rit', 'mkt', 'capstone'] },
-  { landmark: 'Student Center & Kafe Taman Timur', x: 64, z: 24, courses: ['evt', 'mkt', 'tax'] },
-  { landmark: 'Pasar Malam Raya · Zona Wisata Selatan', x: -185, z: 165, courses: ['mkt', 'rit', 'lap'] },
-  { landmark: 'Polinema Safari Zoo · Konservasi Satwa', x: 185, z: 165, courses: ['eth', 'evt', 'pri'] },
-  { landmark: 'Museum Sejarah & Sains Malang', x: -215, z: -135, courses: ['civ', 'web', 'lap'] },
-  { landmark: 'Mal Dinoyo & Pasar Tradisional', x: 215, z: -135, courses: ['rit', 'tax', 'man'] },
-  { landmark: 'Pantai Tropis Selatan · Kafe Pesisir', x: 0, z: 265, courses: ['eng', 'man', 'evt'] },
-  { landmark: 'Pegunungan Arjuno · Taman Alam Utara', x: 0, z: -245, courses: ['evt', 'sdm', 'pri'] },
+  { landmark: 'Gedung AA · Kantor Pusat & BAAK', x: 0, z: -7.7, courses: ['civ', 'sdm', 'lap'] },
+  { landmark: 'Bundaran Plaza Polinema', x: 0, z: 24.5, courses: ['capstone', 'pri', 'eth'] },
+  { landmark: 'Koridor Lab Komputer Blok AE', x: 0, z: -49, courses: ['web', 'tax', 'lap'] },
+  { landmark: 'Pelataran Graha Polinema', x: -47.6, z: 24.5, courses: ['evt', 'pri', 'eng'] },
+  { landmark: 'Masjid Raya An-Nur Polinema', x: -32.9, z: 70.2, courses: ['eth', 'civ', 'pri'] },
+  { landmark: 'Kantin & Kopma Polinema', x: 35, z: 58.1, courses: ['rit', 'mkt', 'man'] },
+  { landmark: 'Koridor Gedung AB', x: -38.5, z: -6.1, courses: ['civ', 'eth', 'eng'] },
+  { landmark: 'Studio Gedung AC', x: 38.5, z: 25.4, courses: ['mkt', 'rit', 'evt'] },
+  { landmark: 'Pos Satpam · Gerbang Polinema', x: -14.35, z: 79.1, courses: ['civ', 'eth', 'pri'] },
+  { landmark: 'Halte Kampus · Jl. Soekarno-Hatta', x: 20.65, z: 81.9, courses: ['mkt', 'rit', 'eng'] },
+  { landmark: 'Graha Pustaka · Perpustakaan Pusat', x: -42, z: -91.4, courses: ['lap', 'web', 'eng'] },
+  { landmark: 'Danau Ekosistem & Jembatan Cinta', x: 35, z: -105, courses: ['eth', 'evt', 'pri'] },
+  { landmark: 'Polinema Sport Center · Lapangan Futsal', x: -112, z: -21, courses: ['sdm', 'man', 'pri'] },
+  { landmark: 'Gedung BIZHUB · Inkubator Bisnis', x: 97.1, z: -10.5, courses: ['rit', 'mkt', 'capstone'] },
+  { landmark: 'Student Center & Kafe Taman Timur', x: 97.1, z: 42, courses: ['evt', 'mkt', 'tax'] },
+  { landmark: 'Pasar Malam Raya · Zona Wisata Selatan', x: -324, z: 289, courses: ['mkt', 'rit', 'lap'] },
+  { landmark: 'Polinema Safari Zoo · Konservasi Satwa', x: 324, z: 289, courses: ['eth', 'evt', 'pri'] },
+  { landmark: 'Museum Sejarah & Sains Malang', x: -376, z: -268, courses: ['civ', 'web', 'lap'] },
+  { landmark: 'Mal Dinoyo & Pasar Tradisional', x: 376, z: -268, courses: ['rit', 'tax', 'man'] },
+  { landmark: 'Pantai Tropis Selatan · Kafe Pesisir', x: 0, z: 464, courses: ['eng', 'man', 'evt'] },
+  { landmark: 'Pegunungan Arjuno · Taman Alam Utara', x: 0, z: -429, courses: ['evt', 'sdm', 'pri'] },
 ];
 
 const VALID_OUTFITS = new Set(['almamater', 'casual', 'blazer', 'varsity']);
@@ -455,10 +594,15 @@ function shuffleArr<T>(arr: T[], rng: () => number): T[] {
 export class RoomManager {
   rooms: Map<string, GameRoom>;
   maxPlayersPerRoom: number;
+  persistencePath: string | null;
 
-  constructor(maxPlayersPerRoom = 10) {
+  constructor(maxPlayersPerRoom = 10, persistencePath: string | null = null) {
     this.rooms = new Map();
     this.maxPlayersPerRoom = maxPlayersPerRoom;
+    this.persistencePath = persistencePath;
+    if (persistencePath) {
+      this.loadFromFile(persistencePath);
+    }
   }
 
   private generateCode(rng: () => number = Math.random): string {
@@ -486,7 +630,16 @@ export class RoomManager {
   }
 
   createRoom(
-    opts: { name?: unknown; nim?: unknown; courseId?: unknown; roundCount?: unknown; roundSec?: unknown; avatar?: unknown },
+    opts: {
+      name?: unknown;
+      nim?: unknown;
+      courseId?: unknown;
+      roundCount?: unknown;
+      roundSec?: unknown;
+      avatar?: unknown;
+      visibility?: unknown;
+      roomTitle?: unknown;
+    },
     now = Date.now(),
     rng: () => number = Math.random,
   ): { room: GameRoom; player: RoomPlayer } {
@@ -495,6 +648,12 @@ export class RoomManager {
       typeof opts.courseId === 'string' && CASE_BANK[opts.courseId] ? opts.courseId : 'tax';
     const roundCount = Math.round(clamp(Number(opts.roundCount ?? 5), 3, 10));
     const roundSec = Math.round(clamp(Number(opts.roundSec ?? 30), 15, 60));
+    const visibility: RoomVisibility = opts.visibility === 'public' ? 'public' : 'private';
+    const roomTitle = sanitizeText(
+      opts.roomTitle,
+      42,
+      visibility === 'public' ? 'Kampus Umum Polinema' : `Ruang Belajar #${code}`,
+    );
 
     const playerId = crypto.randomUUID();
     const token = crypto.randomBytes(16).toString('hex');
@@ -513,13 +672,17 @@ export class RoomManager {
       ready: true,
       connected: true,
       x: 0,
-      z: 48.2,
+      y: 0,
+      z: 84.35,
+      vy: 0,
+      grounded: true,
       face: Math.PI,
       zone: 'Gerbang Utama · Jl. Soekarno-Hatta',
       building: '',
       activity: 'Jelajah Kampus',
       sitting: false,
       vehicle: 'walk',
+      passengerOf: null,
       partnerId: null,
       coupleHearts: 0,
       emote: '',
@@ -528,7 +691,10 @@ export class RoomManager {
       streak: 0,
       lastGain: 0,
       lastCorrect: null,
+      isMentor: false,
+      mentorCourses: [],
       joinedAt: now,
+      lastMoveAt: now,
     };
 
     const room: GameRoom = {
@@ -537,7 +703,7 @@ export class RoomManager {
       updatedAt: now,
       maxPlayers: this.maxPlayersPerRoom,
       phase: 'lobby',
-      config: { courseId, roundCount, roundSec },
+      config: { courseId, roundCount, roundSec, visibility, roomTitle },
       players: new Map([[playerId, host]]),
       chat: [],
       questions: [],
@@ -551,13 +717,78 @@ export class RoomManager {
       activeDuel: null,
       activeMiniGame: null,
       activeStudy: null,
+      activeProject: null,
+      activeRelay: null,
+      roomBoost: null,
       interactCooldowns: new Map(),
+      grantedRewards: {},
     };
 
-    this.pushSystemChat(room, `${name} membuat ruang belajar #${code}.`, now);
+    this.pushSystemChat(
+      room,
+      `${name} membuka ${visibility === 'public' ? 'Lobi Publik' : 'ruang belajar'} #${code}.`,
+      now,
+    );
     this.rooms.set(code, room);
     this.spawnWorldQuest(code, null, now, rng);
     return { room, player: host };
+  }
+
+  listPublicRooms(): PublicRoomSummary[] {
+    const out: PublicRoomSummary[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.config.visibility !== 'public') continue;
+      const connected = [...room.players.values()].filter((p) => p.connected);
+      if (connected.length === 0) continue;
+      const activeMode = room.activeProject && !room.activeProject.finished
+        ? 'Proyek Kelompok'
+        : room.activeRelay && !room.activeRelay.finished
+          ? (room.activeRelay.mode === 'convoy' ? 'Konvoi Wisata' : 'Estafet Kampus')
+          : room.activeMiniGame && !room.activeMiniGame.finished
+            ? 'Turnamen Mini-Game'
+            : room.phase === 'question' || room.phase === 'reveal'
+              ? 'Arena Studi Kasus'
+              : 'Jelajah & Kolaborasi';
+      out.push({
+        code: room.code,
+        title: room.config.roomTitle || `Kampus Umum #${room.code}`,
+        visibility: room.config.visibility,
+        playerCount: room.players.size,
+        maxPlayers: room.maxPlayers,
+        courseId: room.config.courseId,
+        courseLabel: COURSE_LABELS[room.config.courseId] || room.config.courseId,
+        mentorCount: connected.filter((p) => p.isMentor).length,
+        activeMode,
+      });
+    }
+    return out.sort((a, b) => b.playerCount - a.playerCount);
+  }
+
+  joinOrCreatePublicHub(
+    opts: { name?: unknown; nim?: unknown; avatar?: unknown; courseId?: unknown },
+    now = Date.now(),
+    rng: () => number = Math.random,
+  ): { room: GameRoom; player: RoomPlayer; created: boolean } {
+    const open = this.listPublicRooms().filter((r) => r.playerCount < r.maxPlayers);
+    for (const summary of open) {
+      const joined = this.joinRoom(summary.code, opts, now);
+      if (joined.ok) {
+        return { room: joined.room, player: joined.player, created: false };
+      }
+    }
+    const created = this.createRoom(
+      {
+        name: opts.name,
+        nim: opts.nim,
+        avatar: opts.avatar,
+        courseId: opts.courseId || 'capstone',
+        visibility: 'public',
+        roomTitle: 'Kampus Umum Polinema',
+      },
+      now,
+      rng,
+    );
+    return { room: created.room, player: created.player, created: true };
   }
 
   joinRoom(
@@ -601,7 +832,7 @@ export class RoomManager {
     // Offset initial spawn slightly beside Gerbang Polinema so >2 avatars never overlap Host at x=0
     const xOffsets = [2.0, -2.0, 3.6, -3.6, 5.0, -5.0, 2.0, -2.0, 3.6];
     const spreadX = xOffsets[(idx - 1) % xOffsets.length] ?? 2.0;
-    const spreadZ = 48.2 + Math.floor((idx - 1) / 4) * 1.4;
+    const spreadZ = 84.35 + Math.floor((idx - 1) / 4) * 1.4;
 
     const player: RoomPlayer = {
       id: playerId,
@@ -614,13 +845,17 @@ export class RoomManager {
       ready: false,
       connected: true,
       x: spreadX,
+      y: 0,
       z: spreadZ,
+      vy: 0,
+      grounded: true,
       face: Math.PI,
       zone: 'Gerbang Utama · Jl. Soekarno-Hatta',
       building: '',
       activity: 'Jelajah Kampus',
       sitting: false,
       vehicle: 'walk',
+      passengerOf: null,
       partnerId: null,
       coupleHearts: 0,
       emote: '',
@@ -629,7 +864,10 @@ export class RoomManager {
       streak: 0,
       lastGain: 0,
       lastCorrect: null,
+      isMentor: false,
+      mentorCourses: [],
       joinedAt: now,
+      lastMoveAt: now,
     };
 
     room.players.set(playerId, player);
@@ -658,12 +896,25 @@ export class RoomManager {
         const partner = room.players.get(p.partnerId);
         if (partner && partner.partnerId === playerId) partner.partnerId = null;
       }
+      room.players.forEach((other) => {
+        if (other.passengerOf === playerId) {
+          other.passengerOf = null;
+          other.sitting = false;
+        }
+      });
       room.players.delete(playerId);
       room.roundAnswers.delete(playerId);
       this.pushSystemChat(room, `${p.name} keluar dari ruang.`, now);
     } else {
       p.connected = false;
       p.sitting = false;
+      p.passengerOf = null;
+      room.players.forEach((other) => {
+        if (other.passengerOf === playerId) {
+          other.passengerOf = null;
+          other.sitting = false;
+        }
+      });
     }
 
     const activePlayers = [...room.players.values()].filter((x) => x.connected);
@@ -697,7 +948,20 @@ export class RoomManager {
   updatePosition(
     rawCode: unknown,
     playerId: string,
-    pos: { x?: unknown; z?: unknown; face?: unknown; zone?: unknown; building?: unknown; activity?: unknown; sitting?: unknown; vehicle?: unknown },
+    pos: {
+      x?: unknown;
+      y?: unknown;
+      z?: unknown;
+      vy?: unknown;
+      grounded?: unknown;
+      face?: unknown;
+      zone?: unknown;
+      building?: unknown;
+      activity?: unknown;
+      sitting?: unknown;
+      vehicle?: unknown;
+      warp?: unknown;
+    },
     now = Date.now(),
   ): RoomPlayer | null {
     const room = this.rooms.get(sanitizeRoomCode(rawCode));
@@ -707,37 +971,188 @@ export class RoomManager {
 
     const prevX = p.x;
     const prevZ = p.z;
+    const prevBuilding = p.building;
     if (typeof pos.building === 'string') {
       const nextB = sanitizeBuildingId(pos.building);
-      if (nextB !== p.building) p.sitting = false;
+      if (nextB !== p.building) {
+        p.sitting = false;
+        if (nextB) p.passengerOf = null;
+      }
       p.building = nextB;
     }
-    const maxBound = p.building ? 980 : 320;
-    const minZ = p.building ? -980 : -310;
-    const maxZ = p.building ? 980 : 320;
-    if (typeof pos.x === 'number') p.x = clamp(pos.x, -maxBound, maxBound);
-    if (typeof pos.z === 'number') p.z = clamp(pos.z, minZ, maxZ);
-    if (typeof pos.face === 'number' && Number.isFinite(pos.face)) p.face = pos.face;
-    if (typeof pos.zone === 'string') p.zone = sanitizeText(pos.zone, 48, p.zone);
-    if (typeof pos.activity === 'string') p.activity = sanitizeText(pos.activity, 36, p.activity);
+
+    // If riding as a passenger, keep attached to driver rather than accepting independent movement
+    if (p.passengerOf) {
+      const driver = room.players.get(p.passengerOf);
+      if (!driver || !driver.connected || driver.building || (driver.vehicle !== 'car' && driver.vehicle !== 'bus')) {
+        p.passengerOf = null;
+        p.sitting = false;
+      } else {
+        if (typeof pos.face === 'number' && Number.isFinite(pos.face)) p.face = pos.face;
+        if (typeof pos.activity === 'string') p.activity = sanitizeText(pos.activity, 36, p.activity);
+        p.x = driver.x;
+        p.y = driver.y;
+        p.z = driver.z;
+        p.vy = driver.vy;
+        p.grounded = driver.grounded;
+        p.zone = driver.zone;
+        p.sitting = true;
+        p.lastMoveAt = now;
+        room.updatedAt = now;
+        return p;
+      }
+    }
+
+    const maxBound = p.building ? 980 : 504;
+    const minZ = p.building ? -980 : -490;
+    const maxZ = p.building ? 980 : 504;
+
     if (typeof pos.vehicle === 'string') {
       const v = pos.vehicle.trim().toLowerCase();
       if (['walk', 'bike', 'scooter', 'car', 'bus'].includes(v)) p.vehicle = v;
     }
+
+    let nextX = typeof pos.x === 'number' ? clamp(pos.x, -maxBound, maxBound) : p.x;
+    let nextZ = typeof pos.z === 'number' ? clamp(pos.z, minZ, maxZ) : p.z;
+
+    // Anti-teleport sanity check for rapid outdoor movement (allow building portal transitions, >1.5s transitions, or explicit shuttle/fast-travel warp)
+    const isBuildingTransition = prevBuilding !== p.building;
+    const allowWarp = pos.warp === true || isBuildingTransition || p.lastMoveAt === 0 || (now - p.lastMoveAt) >= 1500;
+    if (!allowWarp && !p.building) {
+      const dtSec = Math.max(0.05, Math.min(1.5, (now - p.lastMoveAt) / 1000));
+      const maxSpeed = p.vehicle === 'car' ? 50 : p.vehicle === 'bus' ? 42 : p.vehicle === 'scooter' ? 36 : p.vehicle === 'bike' ? 24 : 18;
+      const maxStep = Math.max(22, dtSec * maxSpeed + 18);
+      const dx = nextX - prevX;
+      const dz = nextZ - prevZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > maxStep) {
+        const scale = maxStep / dist;
+        nextX = clamp(prevX + dx * scale, -maxBound, maxBound);
+        nextZ = clamp(prevZ + dz * scale, minZ, maxZ);
+      }
+    }
+
+    p.x = nextX;
+    p.z = nextZ;
+    if (typeof pos.y === 'number') p.y = clamp(pos.y, -4, 55);
+    if (typeof pos.vy === 'number') p.vy = clamp(pos.vy, -40, 40);
+    if (typeof pos.grounded === 'boolean') p.grounded = pos.grounded;
+    if (typeof pos.face === 'number' && Number.isFinite(pos.face)) p.face = pos.face;
+    if (typeof pos.zone === 'string') p.zone = sanitizeText(pos.zone, 48, p.zone);
+    if (typeof pos.activity === 'string') p.activity = sanitizeText(pos.activity, 36, p.activity);
+
     if (typeof pos.sitting === 'boolean') {
       p.sitting = pos.sitting;
     } else if (Math.hypot(p.x - prevX, p.z - prevZ) > 0.25) {
       p.sitting = false;
     }
+    p.lastMoveAt = now;
+
+    // Sync any connected passengers riding in this driver's car/bus
+    const driverCanCarry = !p.building && (p.vehicle === 'car' || p.vehicle === 'bus');
+    let slotIdx = 0;
+    room.players.forEach((other) => {
+      if (other.passengerOf !== p.id) return;
+      if (!driverCanCarry) {
+        other.passengerOf = null;
+        other.sitting = false;
+        return;
+      }
+      const sideSign = slotIdx % 2 === 0 ? 1 : -1;
+      const rowOff = -0.35 - Math.floor(slotIdx / 2) * 0.85;
+      const cosF = Math.cos(p.face);
+      const sinF = Math.sin(p.face);
+      other.x = clamp(p.x + cosF * (0.48 * sideSign) + sinF * rowOff, -504, 504);
+      other.z = clamp(p.z - sinF * (0.48 * sideSign) + cosF * rowOff, -490, 504);
+      other.y = p.y;
+      other.vy = p.vy;
+      other.grounded = p.grounded;
+      other.face = p.face;
+      other.zone = p.zone;
+      other.building = '';
+      other.sitting = true;
+      other.lastMoveAt = now;
+      slotIdx++;
+    });
+
     room.updatedAt = now;
     return p;
+  }
+
+  boardVehicle(
+    rawCode: unknown,
+    passengerId: string,
+    driverId: string,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; passenger: RoomPlayer; driver: RoomPlayer } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const passenger = room.players.get(passengerId);
+    const driver = room.players.get(driverId);
+    if (!passenger || !driver || !driver.connected) {
+      return { ok: false, error: 'Pengemudi tidak ditemukan atau sedang offline.' };
+    }
+    if (passenger.id === driver.id) {
+      return { ok: false, error: 'Tidak dapat membonceng kendaraan sendiri.' };
+    }
+    if (driver.building) {
+      return { ok: false, error: `${driver.name} sedang berada di dalam gedung.` };
+    }
+    if (driver.vehicle !== 'car' && driver.vehicle !== 'bus') {
+      return { ok: false, error: `${driver.name} harus mengendarai Mobil atau Bus Wisata untuk ditumpangi.` };
+    }
+    if (driver.passengerOf) {
+      return { ok: false, error: `${driver.name} sendiri sedang menjadi penumpang.` };
+    }
+    // Eject anyone riding with passenger if passenger used to drive
+    room.players.forEach((other) => {
+      if (other.passengerOf === passenger.id) {
+        other.passengerOf = null;
+        other.sitting = false;
+      }
+    });
+    passenger.passengerOf = driver.id;
+    passenger.building = '';
+    passenger.vehicle = 'walk';
+    passenger.sitting = true;
+    passenger.x = driver.x;
+    passenger.y = driver.y;
+    passenger.z = driver.z;
+    passenger.face = driver.face;
+    passenger.zone = driver.zone;
+    passenger.activity = `Bonceng ${driver.name}`;
+    passenger.lastMoveAt = now;
+    room.updatedAt = now;
+    this.pushSystemChat(room, `🚗 ${passenger.name} ikut menumpang kendaraan ${driver.name}!`, now);
+    return { ok: true, room, passenger, driver };
+  }
+
+  leaveVehicleRide(
+    rawCode: unknown,
+    passengerId: string,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; passenger: RoomPlayer } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const passenger = room.players.get(passengerId);
+    if (!passenger) return { ok: false, error: 'Pemain tidak terdaftar.' };
+    if (passenger.passengerOf) {
+      passenger.x = clamp(passenger.x + 1.8, -504, 504);
+      passenger.z = clamp(passenger.z + 1.2, -490, 504);
+    }
+    passenger.passengerOf = null;
+    passenger.sitting = false;
+    passenger.activity = 'Jelajah Kampus';
+    passenger.lastMoveAt = now;
+    room.updatedAt = now;
+    return { ok: true, room, passenger };
   }
 
   setSitting(
     rawCode: unknown,
     playerId: string,
     sitting: boolean,
-    opts?: { x?: unknown; z?: unknown; face?: unknown; activity?: unknown },
+    opts?: { x?: unknown; y?: unknown; z?: unknown; face?: unknown; activity?: unknown },
     now = Date.now(),
   ): RoomPlayer | null {
     const room = this.rooms.get(sanitizeRoomCode(rawCode));
@@ -745,10 +1160,11 @@ export class RoomManager {
     const p = room.players.get(playerId);
     if (!p) return null;
     p.sitting = !!sitting;
-    const maxBound = p.building ? 980 : 320;
-    const minZ = p.building ? -980 : -310;
-    const maxZ = p.building ? 980 : 320;
+    const maxBound = p.building ? 980 : 504;
+    const minZ = p.building ? -980 : -490;
+    const maxZ = p.building ? 980 : 504;
     if (opts && typeof opts.x === 'number') p.x = clamp(opts.x, -maxBound, maxBound);
+    if (opts && typeof opts.y === 'number') p.y = clamp(opts.y, -4, 55);
     if (opts && typeof opts.z === 'number') p.z = clamp(opts.z, minZ, maxZ);
     if (opts && typeof opts.face === 'number' && Number.isFinite(opts.face)) p.face = opts.face;
     if (opts && typeof opts.activity === 'string') p.activity = sanitizeText(opts.activity, 36, p.activity);
@@ -763,6 +1179,16 @@ export class RoomManager {
     if (!p) return null;
     p.building = sanitizeBuildingId(rawBuilding);
     p.sitting = false;
+    p.lastMoveAt = 0;
+    if (p.building) {
+      p.passengerOf = null;
+      room.players.forEach((other) => {
+        if (other.passengerOf === p.id) {
+          other.passengerOf = null;
+          other.sitting = false;
+        }
+      });
+    }
     if (typeof rawZone === 'string') p.zone = sanitizeText(rawZone, 48, p.zone);
     room.updatedAt = now;
     return p;
@@ -923,12 +1349,20 @@ export class RoomManager {
 
     const kindRaw = String(rawKind || 'basket').toLowerCase();
     const kind: MiniGameKind =
-      kindRaw === 'kantin' || kindRaw === 'typing' || kindRaw === 'futsal' ? kindRaw : 'basket';
+      kindRaw === 'kantin' ||
+      kindRaw === 'typing' ||
+      kindRaw === 'futsal' ||
+      kindRaw === 'perahu' ||
+      kindRaw === 'pasar_malam'
+        ? kindRaw
+        : 'basket';
     const titles: Record<MiniGameKind, string> = {
-      basket: '🏀 Adu Lemparan Bebas Basket',
+      basket: '🏀 Turnamen Basket Lapangan Polinema',
       kantin: '☕ Rush Order Kantin & Kopma',
       typing: '⚡ Sprint Ketik Dokumen & Excel',
-      futsal: '⚽ Adu Penalti Futsal Polinema',
+      futsal: '⚽ Turnamen Adu Penalti Futsal',
+      perahu: '🚣 Lomba Dayung Danau Cinta',
+      pasar_malam: '🎡 Lomba Tangkas Pasar Malam',
     };
 
     const tgtStr = typeof targetId === 'string' && targetId ? targetId : null;
@@ -990,6 +1424,10 @@ export class RoomManager {
     const mg = room.activeMiniGame;
     if (gameId && mg.id !== gameId) return { ok: false, error: 'Mini-game sudah berganti.' };
     if (mg.finished) return { ok: true, room, miniGame: mg, justFinished: false };
+    if (now > mg.deadlineAt + 1200) {
+      const justFinished = this.finalizeMiniGame(room, mg, now);
+      return { ok: true, room, miniGame: mg, justFinished };
+    }
 
     const pl = room.players.get(playerId);
     if (!pl) return { ok: false, error: 'Pemain tidak terdaftar.' };
@@ -999,7 +1437,10 @@ export class RoomManager {
     }
 
     const pt = mg.participants[playerId];
-    const nextScore = Math.round(clamp(Number(payload.score ?? pt.score), 0, 1200));
+    const elapsedSec = Math.max(0.25, (now - pt.updatedAt) / 1000);
+    const maxPlausibleScore = Math.min(1200, pt.score + Math.round(elapsedSec * 85) + 95);
+    const rawScore = Number(payload.score ?? pt.score);
+    const nextScore = Math.round(clamp(rawScore, 0, maxPlausibleScore));
     const nextProg = Math.round(clamp(Number(payload.progress ?? pt.progress), 0, 100));
     pt.score = Math.max(pt.score, nextScore);
     pt.progress = Math.max(pt.progress, nextProg);
@@ -1322,8 +1763,8 @@ export class RoomManager {
 
     room.pings = room.pings.filter((pg) => pg.expiresAt > now);
     const building = typeof opts.building === 'string' ? sanitizeBuildingId(opts.building) : p.building;
-    const x = building ? clamp(typeof opts.x === 'number' ? opts.x : p.x, -980, 980) : clamp(typeof opts.x === 'number' ? opts.x : p.x, -320, 320);
-    const z = building ? clamp(typeof opts.z === 'number' ? opts.z : p.z, -980, 980) : clamp(typeof opts.z === 'number' ? opts.z : p.z, -310, 320);
+    const x = building ? clamp(typeof opts.x === 'number' ? opts.x : p.x, -980, 980) : clamp(typeof opts.x === 'number' ? opts.x : p.x, -504, 504);
+    const z = building ? clamp(typeof opts.z === 'number' ? opts.z : p.z, -980, 980) : clamp(typeof opts.z === 'number' ? opts.z : p.z, -490, 504);
     const zone = sanitizeText(opts.zone, 44, p.zone || 'Kampus Polinema');
     const label = sanitizeText(opts.label, 48, `Kumpul di ${zone}`);
 
@@ -1484,6 +1925,12 @@ export class RoomManager {
       const partner = room.players.get(target.partnerId);
       if (partner && partner.partnerId === targetPlayerId) partner.partnerId = null;
     }
+    room.players.forEach((other) => {
+      if (other.passengerOf === targetPlayerId) {
+        other.passengerOf = null;
+        other.sitting = false;
+      }
+    });
     room.players.delete(targetPlayerId);
     room.roundAnswers.delete(targetPlayerId);
     this.pushSystemChat(room, `${kickedName} dikeluarkan dari ruang oleh Host.`, now);
@@ -1533,7 +1980,7 @@ export class RoomManager {
   updateConfig(
     rawCode: unknown,
     playerId: string,
-    cfg: { courseId?: unknown; roundCount?: unknown; roundSec?: unknown },
+    cfg: { courseId?: unknown; roundCount?: unknown; roundSec?: unknown; visibility?: unknown; roomTitle?: unknown },
     now = Date.now(),
   ): { ok: true; room: GameRoom } | { ok: false; error: string } {
     const room = this.rooms.get(sanitizeRoomCode(rawCode));
@@ -1553,8 +2000,461 @@ export class RoomManager {
     if (cfg.roundSec !== undefined) {
       room.config.roundSec = Math.round(clamp(Number(cfg.roundSec), 15, 60));
     }
+    if (cfg.visibility === 'public' || cfg.visibility === 'private') {
+      room.config.visibility = cfg.visibility;
+    }
+    if (typeof cfg.roomTitle === 'string') {
+      room.config.roomTitle = sanitizeText(cfg.roomTitle, 42, room.config.roomTitle);
+    }
     room.updatedAt = now;
     return { ok: true, room };
+  }
+
+  setMentorStatus(
+    rawCode: unknown,
+    playerId: string,
+    isMentor: boolean,
+    rawCourses?: unknown,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; player: RoomPlayer } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const p = room.players.get(playerId);
+    if (!p) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    const courses = Array.isArray(rawCourses)
+      ? rawCourses.filter((c): c is string => typeof c === 'string' && !!CASE_BANK[c]).slice(0, 12)
+      : p.mentorCourses;
+    p.isMentor = !!isMentor;
+    p.mentorCourses = courses;
+    room.updatedAt = now;
+    this.pushSystemChat(
+      room,
+      p.isMentor
+        ? `🎓 ${p.name} aktif sebagai Mentor Sebaya (${courses.length ? courses.length + ' matkul dikuasai' : 'siap membimbing'})!`
+        : `📘 ${p.name} menonaktifkan status Mentor Sebaya.`,
+      now,
+    );
+    return { ok: true, room, player: p };
+  }
+
+  startGroupProject(
+    rawCode: unknown,
+    playerId: string,
+    rawTemplateId?: unknown,
+    now = Date.now(),
+    rng: () => number = Math.random,
+  ): { ok: true; room: GameRoom; project: ActiveProject } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const starter = room.players.get(playerId);
+    if (!starter) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    if (room.activeProject && !room.activeProject.finished) {
+      return { ok: false, error: 'Masih ada Proyek Bisnis Kelompok yang berjalan di ruang ini.' };
+    }
+
+    const templates: Record<
+      string,
+      {
+        title: string;
+        subtitle: string;
+        roles: Array<{ role: ProjectRoleKey; title: string; courseId: string }>;
+      }
+    > = {
+      bizhub_umkm: {
+        title: '🚀 Peluncuran Produk UMKM BIZHUB',
+        subtitle: 'Kolaborasi divisi Keuangan, Pemasaran & Operasional Ritel Polinema',
+        roles: [
+          { role: 'finance', title: 'Divisi Pajak & HPP', courseId: 'tax' },
+          { role: 'marketing', title: 'Divisi Riset & Promosi', courseId: 'mkt' },
+          { role: 'ops', title: 'Divisi Ritel & Display', courseId: 'rit' },
+        ],
+      },
+      kopma_audit: {
+        title: '📊 Audit Pajak & Laporan Kopma',
+        subtitle: 'Pembenahan PPh 21 TER, Laporan Bisnis & Tata Kelola Koperasi',
+        roles: [
+          { role: 'finance', title: 'Analis Laporan Bisnis', courseId: 'lap' },
+          { role: 'marketing', title: 'Audit SDM & Etika', courseId: 'sdm' },
+          { role: 'ops', title: 'Kepatuhan Hukum Bisnis', courseId: 'eth' },
+        ],
+      },
+      graha_expo: {
+        title: '🎪 Ekspo Bisnis Graha Polinema',
+        subtitle: 'Persiapan Event Organizer, Komunikasi Klien & Publikasi Web',
+        roles: [
+          { role: 'finance', title: 'Anggaran & Sponsor Event', courseId: 'evt' },
+          { role: 'marketing', title: 'Komunikasi Bisnis Inggris', courseId: 'eng' },
+          { role: 'ops', title: 'Portal Web & Database', courseId: 'web' },
+        ],
+      },
+    };
+    const tplId =
+      typeof rawTemplateId === 'string' && templates[rawTemplateId] ? rawTemplateId : 'bizhub_umkm';
+    const tpl = templates[tplId];
+
+    const roles: ProjectRoleState[] = tpl.roles.map((r, idx) => {
+      const bank = CASE_BANK[r.courseId] || CASE_BANK.tax;
+      const q = bank[Math.floor(rng() * bank.length) % bank.length] || bank[0];
+      return {
+        role: r.role,
+        title: r.title,
+        courseId: r.courseId,
+        assigneeId: idx === 0 ? starter.id : null,
+        assigneeName: idx === 0 ? starter.name : '',
+        question: q,
+        completed: false,
+        completedBy: null,
+      };
+    });
+
+    const project: ActiveProject = {
+      id: crypto.randomUUID(),
+      templateId: tplId,
+      title: tpl.title,
+      subtitle: tpl.subtitle,
+      starterId: starter.id,
+      starterName: starter.name,
+      roles,
+      finished: false,
+      rewardGrantId: crypto.randomUUID(),
+      claimedBy: [],
+      startedAt: now,
+    };
+    room.activeProject = project;
+    room.updatedAt = now;
+    this.pushSystemChat(room, `💼 ${starter.name} membuka Proyek Kelompok: ${project.title}!`, now);
+    return { ok: true, room, project };
+  }
+
+  claimProjectRole(
+    rawCode: unknown,
+    playerId: string,
+    roleKey: unknown,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; project: ActiveProject } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.activeProject) return { ok: false, error: 'Belum ada Proyek Kelompok aktif.' };
+    const pl = room.players.get(playerId);
+    if (!pl) return { ok: false, error: 'Pemain tidak terdaftar.' };
+    const project = room.activeProject;
+    if (project.finished) return { ok: false, error: 'Proyek Kelompok ini sudah selesai.' };
+
+    const target = project.roles.find((r) => r.role === roleKey);
+    if (!target) return { ok: false, error: 'Divisi proyek tidak ditemukan.' };
+    if (target.completed) return { ok: false, error: 'Tugas divisi ini sudah dituntaskan.' };
+    if (target.assigneeId && target.assigneeId !== pl.id) {
+      const curOwner = room.players.get(target.assigneeId);
+      if (curOwner && curOwner.connected) {
+        return { ok: false, error: `Divisi ini sedang dipegang ${target.assigneeName}.` };
+      }
+    }
+    target.assigneeId = pl.id;
+    target.assigneeName = pl.name;
+    room.updatedAt = now;
+    return { ok: true, room, project };
+  }
+
+  submitProjectRoleAnswer(
+    rawCode: unknown,
+    playerId: string,
+    projectId: string,
+    roleKey: unknown,
+    rawAnswer: unknown,
+    now = Date.now(),
+  ):
+    | {
+        ok: true;
+        room: GameRoom;
+        project: ActiveProject;
+        correct: boolean;
+        justFinished: boolean;
+        correctDisplay: string;
+        explanation: string;
+      }
+    | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.activeProject) return { ok: false, error: 'Belum ada Proyek Kelompok aktif.' };
+    const project = room.activeProject;
+    if (projectId && project.id !== projectId) return { ok: false, error: 'Proyek sudah berganti.' };
+    const pl = room.players.get(playerId);
+    if (!pl) return { ok: false, error: 'Pemain tidak ditemukan.' };
+
+    const role = project.roles.find((r) => r.role === roleKey);
+    if (!role) return { ok: false, error: 'Divisi proyek tidak ditemukan.' };
+    if (role.completed) {
+      const ref = evaluateCaseAnswer(
+        role.question,
+        role.question.type === 'mc'
+          ? role.question.a
+          : role.question.type === 'input'
+            ? role.question.accept?.[0]
+            : role.question.items?.map((_, i) => i),
+      );
+      return {
+        ok: true,
+        room,
+        project,
+        correct: true,
+        justFinished: false,
+        correctDisplay: ref.correctDisplay,
+        explanation: role.question.e,
+      };
+    }
+
+    const evalRes = evaluateCaseAnswer(role.question, rawAnswer);
+    let justFinished = false;
+    if (evalRes.correct) {
+      role.assigneeId = pl.id;
+      role.assigneeName = pl.name;
+      role.completed = true;
+      role.completedBy = pl.name;
+      pl.score += 65;
+      if (project.roles.every((r) => r.completed)) {
+        project.finished = true;
+        justFinished = true;
+        this.pushSystemChat(
+          room,
+          `🎉 Proyek ${project.title} tuntas! Semua anggota dapat klaim bonus Rp 35.000 & Nilai Tugas!`,
+          now,
+        );
+      } else {
+        this.pushSystemChat(room, `✅ ${pl.name} menyelesaikan ${role.title} (+65 pt)!`, now);
+      }
+    }
+    room.updatedAt = now;
+    return {
+      ok: true,
+      room,
+      project,
+      correct: evalRes.correct,
+      justFinished,
+      correctDisplay: evalRes.correctDisplay,
+      explanation: role.question.e,
+    };
+  }
+
+  claimProjectReward(
+    rawCode: unknown,
+    playerId: string,
+    projectId: string,
+    now = Date.now(),
+  ):
+    | { ok: true; room: GameRoom; moneyGain: number; kompenMinusMin: number; courseIds: string[] }
+    | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.activeProject) return { ok: false, error: 'Proyek tidak ditemukan.' };
+    const project = room.activeProject;
+    if (projectId && project.id !== projectId) return { ok: false, error: 'Proyek sudah berganti.' };
+    if (!project.finished) return { ok: false, error: 'Proyek belum selesai sepenuhnya.' };
+    const pl = room.players.get(playerId);
+    if (!pl) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    if (project.claimedBy.includes(playerId)) {
+      return { ok: false, error: 'Hadiah proyek ini sudah diklaim.' };
+    }
+    project.claimedBy.push(playerId);
+    const hasMentor = [...room.players.values()].some((x) => x.connected && x.isMentor);
+    const moneyGain = hasMentor ? 45000 : 35000;
+    const kompenMinusMin = hasMentor ? 20 : 10;
+    const courseIds = project.roles.map((r) => r.courseId);
+    room.updatedAt = now;
+    return { ok: true, room, moneyGain, kompenMinusMin, courseIds };
+  }
+
+  startRelayEvent(
+    rawCode: unknown,
+    playerId: string,
+    rawTemplateId?: unknown,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; relay: ActiveRelay } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const starter = room.players.get(playerId);
+    if (!starter) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    if (room.activeRelay && !room.activeRelay.finished && now < room.activeRelay.deadlineAt) {
+      return { ok: false, error: 'Masih ada Misi Estafet / Konvoi yang sedang berlangsung.' };
+    }
+
+    const routes: Record<
+      string,
+      { title: string; mode: 'foot' | 'convoy'; durationMs: number; points: Array<{ name: string; x: number; z: number }> }
+    > = {
+      estafet_kampus: {
+        title: '🏃 Estafet Berkas Kampus Polinema',
+        mode: 'foot',
+        durationMs: 120_000,
+        points: [
+          { name: 'Bundaran Plaza Polinema', x: 0, z: 24.5 },
+          { name: 'Gedung AA · BAAK Pusat', x: 0, z: -7.7 },
+          { name: 'Koridor Lab Blok AE', x: 0, z: -49 },
+          { name: 'Gedung BIZHUB Inkubator', x: 97.1, z: -10.5 },
+        ],
+      },
+      konvoi_wisata: {
+        title: '🚌 Konvoi Wisata Suhat → Pantai Selatan',
+        mode: 'convoy',
+        durationMs: 150_000,
+        points: [
+          { name: 'Halte Gerbang Suhat', x: 20.65, z: 81.9 },
+          { name: 'Pasar Malam Raya', x: -324, z: 289 },
+          { name: 'Pantai Tropis Selatan', x: 0, z: 464 },
+        ],
+      },
+      ekspedisi_alam: {
+        title: '🌿 Ekspedisi Hijau Danau → Gunung Arjuno',
+        mode: 'convoy',
+        durationMs: 150_000,
+        points: [
+          { name: 'Danau Cinta Polinema', x: 35, z: -105 },
+          { name: 'Pegunungan Arjuno Utara', x: 0, z: -429 },
+          { name: 'Polinema Sport Center', x: -112, z: -21 },
+        ],
+      },
+    };
+    const tplId = typeof rawTemplateId === 'string' && routes[rawTemplateId] ? rawTemplateId : 'estafet_kampus';
+    const tpl = routes[tplId];
+
+    const relay: ActiveRelay = {
+      id: crypto.randomUUID(),
+      templateId: tplId,
+      title: tpl.title,
+      mode: tpl.mode,
+      starterId: starter.id,
+      starterName: starter.name,
+      checkpoints: tpl.points.map((pt, idx) => ({
+        idx,
+        name: pt.name,
+        x: pt.x,
+        z: pt.z,
+        reachedBy: [],
+      })),
+      currentIdx: 0,
+      deadlineAt: now + tpl.durationMs,
+      finished: false,
+      success: false,
+      rewardGrantId: crypto.randomUUID(),
+      claimedBy: [],
+    };
+    room.activeRelay = relay;
+    room.updatedAt = now;
+    this.pushSystemChat(
+      room,
+      `${relay.title} dimulai oleh ${starter.name}! Menuju titik 1: ${relay.checkpoints[0].name}.`,
+      now,
+    );
+    return { ok: true, room, relay };
+  }
+
+  reachRelayCheckpoint(
+    rawCode: unknown,
+    playerId: string,
+    relayId: string,
+    x: number,
+    z: number,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; relay: ActiveRelay; advanced: boolean; completed: boolean } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.activeRelay) return { ok: false, error: 'Tidak ada Estafet/Konvoi aktif.' };
+    const relay = room.activeRelay;
+    if (relayId && relay.id !== relayId) return { ok: false, error: 'Sesi estafet sudah berganti.' };
+    if (relay.finished) return { ok: true, room, relay, advanced: false, completed: relay.success };
+    if (now >= relay.deadlineAt) {
+      relay.finished = true;
+      relay.success = false;
+      room.updatedAt = now;
+      return { ok: false, error: 'Waktu Estafet/Konvoi sudah habis.' };
+    }
+    const pl = room.players.get(playerId);
+    if (!pl) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    const cp = relay.checkpoints[relay.currentIdx];
+    if (!cp) return { ok: false, error: 'Pos estafet tidak valid.' };
+
+    const dist = Math.hypot(x - cp.x, z - cp.z);
+    if (dist > 13) {
+      return { ok: false, error: `Dekati ${cp.name} terlebih dahulu (jarak ${Math.round(dist)}m).` };
+    }
+    if (!cp.reachedBy.includes(pl.id)) {
+      cp.reachedBy.push(pl.id);
+      pl.score += 35;
+    }
+
+    let completed = false;
+    if (relay.currentIdx + 1 >= relay.checkpoints.length) {
+      relay.finished = true;
+      relay.success = true;
+      completed = true;
+      this.pushSystemChat(room, `🏁 ${relay.title} BERHASIL DITUNTASKAN TIM! Klaim hadiah Rp 25.000!`, now);
+    } else {
+      relay.currentIdx += 1;
+      const nextCp = relay.checkpoints[relay.currentIdx];
+      this.pushSystemChat(room, `🚩 ${pl.name} mencapai ${cp.name}! Lanjut ke ${nextCp.name}.`, now);
+    }
+    room.updatedAt = now;
+    return { ok: true, room, relay, advanced: true, completed };
+  }
+
+  claimRelayReward(
+    rawCode: unknown,
+    playerId: string,
+    relayId: string,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; moneyGain: number; energyGain: number } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.activeRelay) return { ok: false, error: 'Misi Estafet tidak ditemukan.' };
+    const relay = room.activeRelay;
+    if (relayId && relay.id !== relayId) return { ok: false, error: 'Misi Estafet sudah berganti.' };
+    if (!relay.finished || !relay.success) return { ok: false, error: 'Misi Estafet belum tuntas.' };
+    if (relay.claimedBy.includes(playerId)) return { ok: false, error: 'Hadiah estafet sudah diklaim.' };
+    relay.claimedBy.push(playerId);
+    room.updatedAt = now;
+    return { ok: true, room, moneyGain: 25000, energyGain: 20 };
+  }
+
+  triggerKopmaTreat(
+    rawCode: unknown,
+    playerId: string,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; boost: RoomBoost } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room) return { ok: false, error: 'Ruang tidak ditemukan.' };
+    const pl = room.players.get(playerId);
+    if (!pl) return { ok: false, error: 'Pemain tidak ditemukan.' };
+    if (room.roomBoost && now < room.roomBoost.expiresAt) {
+      return { ok: false, error: 'Traktiran Kopma masih aktif! Tunggu sebentar sebelum traktir lagi.' };
+    }
+    const boost: RoomBoost = {
+      id: crypto.randomUUID(),
+      kind: 'kopma_treat',
+      fromId: pl.id,
+      fromName: pl.name,
+      energyBonus: 25,
+      expiresAt: now + 45_000,
+      claimedBy: [],
+    };
+    room.roomBoost = boost;
+    pl.score += 30;
+    room.updatedAt = now;
+    this.pushSystemChat(
+      room,
+      `☕ ${pl.name} mentraktir Kopi & Jajan Kopma untuk 1 ruang (+${boost.energyBonus} Energi)!`,
+      now,
+    );
+    return { ok: true, room, boost };
+  }
+
+  claimRoomBoost(
+    rawCode: unknown,
+    playerId: string,
+    boostId: string,
+    now = Date.now(),
+  ): { ok: true; room: GameRoom; energyGain: number } | { ok: false; error: string } {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !room.roomBoost) return { ok: false, error: 'Belum ada traktiran aktif.' };
+    const boost = room.roomBoost;
+    if (boost.id !== boostId || now >= boost.expiresAt) return { ok: false, error: 'Traktiran sudah berakhir.' };
+    if (boost.claimedBy.includes(playerId)) return { ok: false, error: 'Kamu sudah mengambil traktiran ini.' };
+    boost.claimedBy.push(playerId);
+    room.updatedAt = now;
+    return { ok: true, room, energyGain: boost.energyBonus };
   }
 
   startArena(
@@ -1773,6 +2673,14 @@ export class RoomManager {
       room.activeMiniGame = null;
     }
 
+    if (room.activeRelay && !room.activeRelay.finished && now >= room.activeRelay.deadlineAt) {
+      room.activeRelay.finished = true;
+      room.activeRelay.success = false;
+    }
+    if (room.roomBoost && now >= room.roomBoost.expiresAt) {
+      room.roomBoost = null;
+    }
+
     const players: PublicPlayer[] = [...room.players.values()]
       .map((p) => ({
         id: p.id,
@@ -1784,13 +2692,17 @@ export class RoomManager {
         ready: p.ready,
         connected: p.connected,
         x: p.x,
+        y: p.y ?? 0,
         z: p.z,
+        vy: p.vy ?? 0,
+        grounded: p.grounded ?? true,
         face: p.face,
         zone: p.zone,
         building: p.building,
         activity: p.activity,
         sitting: p.sitting,
         vehicle: p.vehicle,
+        passengerOf: p.passengerOf ?? null,
         partnerId: p.partnerId,
         coupleHearts: p.coupleHearts,
         emote: now - p.emoteAt < 3500 ? p.emote : '',
@@ -1798,6 +2710,8 @@ export class RoomManager {
         streak: p.streak,
         lastGain: p.lastGain,
         lastCorrect: p.lastCorrect,
+        isMentor: p.isMentor,
+        mentorCourses: p.mentorCourses.slice(),
         answered: room.roundAnswers.has(p.id),
       }))
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : Number(b.isHost) - Number(a.isHost)));
@@ -1904,6 +2818,63 @@ export class RoomManager {
       };
     }
 
+    let activeProject: PublicProject | null = null;
+    if (room.activeProject) {
+      const pr = room.activeProject;
+      activeProject = {
+        id: pr.id,
+        templateId: pr.templateId,
+        title: pr.title,
+        subtitle: pr.subtitle,
+        starterId: pr.starterId,
+        starterName: pr.starterName,
+        finished: pr.finished,
+        rewardGrantId: pr.rewardGrantId,
+        claimedBy: pr.claimedBy.slice(),
+        roles: pr.roles.map((r) => {
+          const ref = r.completed
+            ? evaluateCaseAnswer(
+                r.question,
+                r.question.type === 'mc'
+                  ? r.question.a
+                  : r.question.type === 'input'
+                    ? r.question.accept?.[0]
+                    : r.question.items?.map((_, i) => i),
+              )
+            : null;
+          return {
+            role: r.role,
+            title: r.title,
+            courseId: r.courseId,
+            assigneeId: r.assigneeId,
+            assigneeName: r.assigneeName,
+            question: r.completed ? null : toPublicCaseQuestion(r.question),
+            completed: r.completed,
+            completedBy: r.completedBy,
+            ...(ref ? { correctDisplay: ref.correctDisplay, explanation: r.question.e } : {}),
+          };
+        }),
+      };
+    }
+
+    const activeRelay: PublicRelay | null = room.activeRelay
+      ? {
+          id: room.activeRelay.id,
+          templateId: room.activeRelay.templateId,
+          title: room.activeRelay.title,
+          mode: room.activeRelay.mode,
+          starterId: room.activeRelay.starterId,
+          starterName: room.activeRelay.starterName,
+          checkpoints: room.activeRelay.checkpoints.map((c) => ({ ...c, reachedBy: c.reachedBy.slice() })),
+          currentIdx: room.activeRelay.currentIdx,
+          deadlineAt: room.activeRelay.deadlineAt,
+          finished: room.activeRelay.finished,
+          success: room.activeRelay.success,
+          rewardGrantId: room.activeRelay.rewardGrantId,
+          claimedBy: room.activeRelay.claimedBy.slice(),
+        }
+      : null;
+
     return {
       code: room.code,
       maxPlayers: room.maxPlayers,
@@ -1924,6 +2895,151 @@ export class RoomManager {
       activeDuel,
       activeMiniGame,
       activeStudy,
+      activeProject,
+      activeRelay,
+      roomBoost: room.roomBoost ? { ...room.roomBoost, claimedBy: room.roomBoost.claimedBy.slice() } : null,
     };
+  }
+
+  recordRewardGrant(rawCode: unknown, grantId: string, source: string, now = Date.now()): boolean {
+    const room = this.rooms.get(sanitizeRoomCode(rawCode));
+    if (!room || !grantId) return false;
+    if (!room.grantedRewards) room.grantedRewards = {};
+    if (room.grantedRewards[grantId]) return false;
+    room.grantedRewards[grantId] = { source, issuedAt: now };
+    return true;
+  }
+
+  exportSnapshot(): { version: number; savedAt: number; rooms: Array<Record<string, unknown>> } {
+    const list: Array<Record<string, unknown>> = [];
+    for (const r of this.rooms.values()) {
+      list.push({
+        code: r.code,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
+        maxPlayers: r.maxPlayers,
+        phase: r.phase === 'question' ? 'reveal' : r.phase,
+        config: r.config,
+        players: [...r.players.entries()],
+        chat: r.chat.slice(-40),
+        questions: r.questions,
+        roundIdx: r.roundIdx,
+        roundDeadline: r.roundDeadline,
+        roundAnswers: [...r.roundAnswers.entries()],
+        lastReveal: r.lastReveal,
+        pings: r.pings,
+        worldQuest: r.worldQuest,
+        worldQuestCount: r.worldQuestCount,
+        activeDuel: null,
+        activeMiniGame: null,
+        activeStudy: r.activeStudy,
+        activeProject: r.activeProject,
+        activeRelay: r.activeRelay,
+        roomBoost: null,
+        grantedRewards: r.grantedRewards || {},
+      });
+    }
+    return { version: 1, savedAt: Date.now(), rooms: list };
+  }
+
+  importSnapshot(raw: unknown): number {
+    if (!raw || typeof raw !== 'object') return 0;
+    const data = raw as { rooms?: unknown[] };
+    if (!Array.isArray(data.rooms)) return 0;
+    let count = 0;
+    for (const item of data.rooms) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const code = sanitizeRoomCode(r.code);
+      if (!code || !Array.isArray(r.players)) continue;
+      const players = new Map<string, RoomPlayer>();
+      for (const entry of r.players) {
+        if (!Array.isArray(entry) || entry.length !== 2) continue;
+        const pid = String(entry[0]);
+        const pObj = entry[1] as RoomPlayer;
+        if (!pObj || typeof pObj.id !== 'string') continue;
+        // On server restart everyone starts disconnected until automatic rejoin
+        players.set(pid, {
+          ...pObj,
+          y: Number.isFinite(pObj.y) ? pObj.y : 0,
+          vy: 0,
+          grounded: true,
+          passengerOf: null,
+          lastMoveAt: Number.isFinite(pObj.lastMoveAt) ? pObj.lastMoveAt : Date.now(),
+          connected: false,
+          sitting: false,
+        });
+      }
+      if (players.size === 0) continue;
+      const cfg = (r.config && typeof r.config === 'object' ? r.config : {}) as RoomConfig;
+      const roundAnswers = new Map<string, { correct: boolean; gain: number; answer: unknown; ts: number }>();
+      if (Array.isArray(r.roundAnswers)) {
+        for (const aEntry of r.roundAnswers) {
+          if (Array.isArray(aEntry) && aEntry.length === 2) {
+            roundAnswers.set(String(aEntry[0]), aEntry[1] as { correct: boolean; gain: number; answer: unknown; ts: number });
+          }
+        }
+      }
+      const room: GameRoom = {
+        code,
+        createdAt: Number(r.createdAt) || Date.now(),
+        updatedAt: Number(r.updatedAt) || Date.now(),
+        maxPlayers: Number(r.maxPlayers) || this.maxPlayersPerRoom,
+        phase: (r.phase === 'lobby' || r.phase === 'reveal' || r.phase === 'finished' ? r.phase : 'lobby'),
+        config: {
+          courseId: typeof cfg.courseId === 'string' && CASE_BANK[cfg.courseId] ? cfg.courseId : 'tax',
+          roundCount: Number(cfg.roundCount) || 5,
+          roundSec: Number(cfg.roundSec) || 30,
+          visibility: cfg.visibility === 'public' ? 'public' : 'private',
+          roomTitle: sanitizeText(cfg.roomTitle, 42, `Ruang Belajar #${code}`),
+        },
+        players,
+        chat: Array.isArray(r.chat) ? (r.chat as ChatMessage[]).slice(-40) : [],
+        questions: Array.isArray(r.questions) ? (r.questions as CaseQuestion[]) : [],
+        roundIdx: Number(r.roundIdx) || 0,
+        roundDeadline: Number(r.roundDeadline) || 0,
+        roundAnswers,
+        lastReveal: (r.lastReveal as GameRoom['lastReveal']) || null,
+        pings: Array.isArray(r.pings) ? (r.pings as WorldPing[]) : [],
+        worldQuest: (r.worldQuest as WorldQuest) || null,
+        worldQuestCount: Number(r.worldQuestCount) || 0,
+        activeDuel: null,
+        activeMiniGame: null,
+        activeStudy: (r.activeStudy as ActiveStudy) || null,
+        activeProject: (r.activeProject as ActiveProject) || null,
+        activeRelay: (r.activeRelay as ActiveRelay) || null,
+        roomBoost: null,
+        interactCooldowns: new Map(),
+        grantedRewards: (r.grantedRewards && typeof r.grantedRewards === 'object' ? r.grantedRewards : {}) as Record<string, { source: string; issuedAt: number }>,
+      };
+      this.rooms.set(code, room);
+      count++;
+    }
+    return count;
+  }
+
+  saveToFile(filePath: string | null = this.persistencePath): boolean {
+    if (!filePath) return false;
+    try {
+      const dir = path.dirname(filePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${filePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.exportSnapshot()), 'utf8');
+      fs.renameSync(tmp, filePath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  loadFromFile(filePath: string | null = this.persistencePath): number {
+    if (!filePath) return 0;
+    try {
+      if (!fs.existsSync(filePath)) return 0;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      return this.importSnapshot(JSON.parse(raw));
+    } catch {
+      return 0;
+    }
   }
 }

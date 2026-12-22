@@ -65,6 +65,7 @@ import {
   gradeFromCorrect,
   gradeFromPct,
   groupBonus,
+  LIVE_EXCEL_CHALLENGE_COUNT,
   makeLiveExcelChallenge,
   pickKompenTask,
   ACHIEVEMENT_DEFS,
@@ -82,16 +83,22 @@ import {
   remedialBlock,
   resolveBoxCollision,
   resolveCircleCollision,
+  computeRigAttachmentPositions,
+  computeDynamicFov,
+  computeSupportHeight,
+  resolveParkourCollision3D,
   sameAnswer,
   sanitizeImport,
   semDefault,
   sksLimit,
   startRemedial,
+  stepHorizontalVelocity,
   submitWork,
   takeFullKrsPackage,
   type CourseRef,
   type SaveState,
 } from './rules.ts';
+import { HIGHWAY_NETWORK, ROADSIDE_OUTPOSTS } from './openWorldData.ts';
 import { CASE_BANK, COURSE_LABELS, evaluateCaseAnswer } from '../server/cases.ts';
 import { RoomManager, sanitizeAvatar } from '../server/rooms.ts';
 
@@ -280,7 +287,7 @@ test('facilities, koperasi, kompen, org life, closeSemester & collision resolver
     capstoneDone: false,
   };
   assert.equal(closeSemester(save, SAMPLE_COURSES), '');
-  assert.equal(save.sem.no, 4);
+  assert.equal(save.sem.no, 2);
   assert.equal(save.sem.history.length, 1);
   assert.equal(save.sem.history[0].grades.eng.l, 'B+');
   assert.ok(save.final.eng >= PASS_MIN_PCT);
@@ -404,7 +411,7 @@ test('RoomManager supports >2 players via room code, host transfer, chat & arena
   const chat = mgr.addChat(room.code, j3.player.id, '  Halo   <b>tim!</b>  ', 'chat', t0 + 500);
   assert.ok(chat && !chat.text.includes('<'));
   const pos = mgr.updatePosition(room.code, j3.player.id, { x: 999, z: -999, face: 1.5, zone: 'Gedung AA' }, t0 + 600);
-  assert.ok(pos && pos.x <= 320 && pos.z >= -310);
+  assert.ok(pos && pos.x <= 504 && pos.z >= -490);
 
   // Non-host cannot configure or start
   assert.equal(mgr.updateConfig(room.code, j2.player.id, { courseId: 'mkt' }).ok, false);
@@ -512,7 +519,7 @@ test('Open-world multiplayer: avatar sync, world pings, proximity high-five & co
   const pg = mgr.addWorldPing(room.code, host.id, { x: 999, z: -999, zone: 'Bundaran Plaza', label: 'Kumpul!' }, t0 + 2000);
   assert.equal(pg.ok, true);
   if (pg.ok) {
-    assert.ok(pg.ping.x <= 320 && pg.ping.z >= -310);
+    assert.ok(pg.ping.x === 504 && pg.ping.z === -490);
   }
   mgr.updatePosition(room.code, host.id, { x: -185, z: 165, vehicle: 'scooter' }, t0 + 2100);
   assert.equal(host.vehicle, 'scooter');
@@ -564,7 +571,7 @@ test('Open-world multiplayer: enterable building sync, indoor bounds, 3D emotes,
   if (!j2.ok) return;
   const p2 = j2.player;
 
-  // Building sync & indoor [-980, 980] vs outdoor [-320, 320] position clamping
+  // Building sync & indoor [-980, 980] vs outdoor [-504, 504] x [-490, 504] position clamping
   const b1 = mgr.setBuilding(room.code, p1.id, 'aa', 'Gedung AA (Rektorat)', t0 + 100);
   assert.equal(b1?.building, 'aa');
   mgr.updatePosition(room.code, p1.id, { x: 640, z: 608, building: 'aa' }, t0 + 120);
@@ -581,9 +588,9 @@ test('Open-world multiplayer: enterable building sync, indoor bounds, 3D emotes,
   assert.equal(p1.building, 'badscript');
   mgr.setBuilding(room.code, p1.id, '', 'Luar', t0 + 165);
   assert.equal(p1.building, '');
-  mgr.updatePosition(room.code, p1.id, { x: 420, z: 420 }, t0 + 170);
-  assert.equal(p1.x, 320);
-  assert.equal(p1.z, 320);
+  mgr.updatePosition(room.code, p1.id, { x: 640, z: -640 }, t0 + 170);
+  assert.equal(p1.x, 504);
+  assert.equal(p1.z, -490);
 
   // Building-aware world ping
   mgr.setBuilding(room.code, p1.id, 'kantin', 'Kantin & Kopma', t0 + 180);
@@ -813,7 +820,7 @@ test('standalone index.html syntax, zero placeholders, zero native confirm, >=20
   assert.match(html, /resolveCircleCollision/, 'Must enforce 3D circle obstacle collision');
   assert.match(html, /resolveBoxCollision/, 'Must enforce 3D rectangular building collision');
   assert.match(html, /POLINEMA_SLOTS/, 'Must arrange 12 courses in walkable Polinema campus blocks');
-  assert.match(html, /P=\{x:0,z:48\./, 'Must spawn player at Gerbang Utama Polinema');
+  assert.match(html, /P=\{x:5\.6,z:63\.35/, 'Must spawn player on Jalur 2 Polinema north of Gerbang Utama');
   assert.match(html, /enterGraduation/, 'Must provide 3D Graha Polinema graduation ceremony');
   assert.match(html, /bannerTex\.dispose\(\)/, 'Must dispose graduation LED banner texture on exit');
   assert.match(html, /btnBgm/, 'Must provide dedicated BGM toggle control');
@@ -833,8 +840,8 @@ test('standalone index.html syntax, zero placeholders, zero native confirm, >=20
   assert.match(html, /studentcenter/, 'Must include Student Center building');
   assert.match(html, /futsal/, 'Must include Futsal Sport Center mini-game');
 
-  // Extract inline main game script (last <script>...</script>)
-  const matches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  // Extract inline main game script (last inline <script> or <script type="module">...</script>)
+  const matches = [...html.matchAll(/<script(?:\s+type="module")?>([\s\S]*?)<\/script>/g)];
   assert.ok(matches.length >= 1, 'Expected inline game <script>');
   const scriptSrc = matches[matches.length - 1][1];
 
@@ -1013,4 +1020,394 @@ test('Hero character presets match male varsity and female hoodie-plaid silhouet
   });
 });
 
+test('3D parkour collision prevents ground pass-through, steps up low ledges, stands on rooftops, and clears overhangs', () => {
+  const boxes = [
+    { x: 0, z: 0, hw: 2, hd: 2, minY: 0, h: 1.5 }, // bench/ledge
+    { x: 6, z: 0, hw: 1, hd: 1, minY: 0, h: 0.35 }, // low stair step
+    { x: 12, z: 0, hw: 2, hd: 2, minY: 2.2, h: 0.6 }, // overhead gate lintel
+  ];
+  const obstacles = [{ x: -6, z: 0, r: 0.6, minY: 0, h: 1.8 }];
 
+  // Ground collision pushes player outside solid box and obstacle (no pass-through)
+  const hitBox = resolveParkourCollision3D(1.9, 0, 0, boxes, obstacles);
+  assert.ok(hitBox.x >= 2.43, `Expected push outside box x>=2.43, got ${hitBox.x}`);
+  assert.equal(hitBox.hitWall, true);
+  assert.equal(hitBox.ledgeTopY, 1.5);
+
+  const hitObs = resolveParkourCollision3D(-5.5, 0, 0, boxes, obstacles);
+  assert.ok(hitObs.x >= -6 + 0.6 + 0.43, `Expected push outside cylinder obstacle, got ${hitObs.x}`);
+  assert.equal(hitObs.hitWall, true);
+
+  // Low step (0.35 <= stepUpMax 0.44) smoothly steps up instead of blocking
+  const stepRes = resolveParkourCollision3D(5.2, 0, 0, boxes, obstacles);
+  assert.equal(stepRes.steppedUp, true);
+  assert.equal(stepRes.y, 0.35);
+
+  // Jumping above box (y = 1.6 > h 1.5) moves freely on top & computeSupportHeight lands on 1.5
+  const aboveRes = resolveParkourCollision3D(0.2, 0.1, 1.6, boxes, obstacles);
+  assert.equal(aboveRes.x, 0.2);
+  assert.equal(aboveRes.hitWall, false);
+  const sup = computeSupportHeight(0.2, 0.1, 1.55, boxes, obstacles, 0);
+  assert.equal(sup.supportY, 1.5);
+
+  // Walking underneath overhead lintel (minY=2.2 >= playerHeight-0.12) passes cleanly with ceiling reported
+  const underRes = resolveParkourCollision3D(12, 0, 0, boxes, obstacles);
+  assert.equal(underRes.x, 12);
+  assert.equal(underRes.hitWall, false);
+  const underSup = computeSupportHeight(12, 0, 0, boxes, obstacles, 0);
+  assert.equal(underSup.supportY, 0);
+  assert.equal(underSup.ceilingY, 2.2);
+});
+
+test('Open-world region buildings & roadside outposts do not sit inside highway roadways', () => {
+  for (const out of ROADSIDE_OUTPOSTS) {
+    for (const seg of HIGHWAY_NETWORK) {
+      const inX = Math.abs(out.x - seg.x) < seg.w / 2 + 2.5;
+      const inZ = Math.abs(out.z - seg.z) < seg.d / 2 + 2.5;
+      assert.equal(inX && inZ, false, `Outpost ${out.id} (${out.x},${out.z}) overlaps road ${seg.label}`);
+    }
+  }
+  const mus = WORLD_REGIONS.find((r) => r.id === 'museum')!;
+  const mal = WORLD_REGIONS.find((r) => r.id === 'mall_pasar')!;
+  for (const reg of [mus, mal]) {
+    for (const seg of HIGHWAY_NETWORK) {
+      const inX = Math.abs(reg.x - seg.x) < seg.w / 2 + 6;
+      const inZ = Math.abs(reg.z - seg.z) < seg.d / 2 + 6;
+      assert.equal(inX && inZ, false, `Region ${reg.id} (${reg.x},${reg.z}) overlaps road ${seg.label}`);
+    }
+  }
+});
+
+test('Hip-pivot rig keeps head and shoulders seamlessly attached under bike lean and sprint tilt', () => {
+  const poses = [
+    { name: 'idle', torsoY: 0.80, torsoZ: 0, torsoRx: 0 },
+    { name: 'sprint', torsoY: 0.80, torsoZ: 0, torsoRx: 0.15 },
+    { name: 'bike', torsoY: 0.90, torsoZ: -0.16, torsoRx: 0.32 },
+    { name: 'scooter', torsoY: 0.78, torsoZ: -0.16, torsoRx: 0.18 },
+    { name: 'sit', torsoY: 0.52, torsoZ: 0, torsoRx: -0.04 },
+  ];
+  for (const p of poses) {
+    const res = computeRigAttachmentPositions(p);
+    assert.ok(res.headNeckGap < 1e-6, `${p.name} head-neck gap=${res.headNeckGap}`);
+    assert.ok(res.shoulderTorsoGap < 1e-6, `${p.name} shoulder gap=${res.shoulderTorsoGap}`);
+    if (p.name === 'bike') {
+      assert.ok(res.headAnchor.z < 0.20, 'Bike rider leans from saddle without lunging past handlebars');
+    }
+  }
+});
+
+test('Horizontal movement inertia smoothly accelerates, coasts, clamps speed, and triggers dynamic FOV kick', () => {
+  // Accelerate from standstill
+  let v = stepHorizontalVelocity(0, 0, 0, -1, 12, 16, 18, 0.05);
+  assert.ok(v.speed > 4 && v.speed < 12, `Expected smooth acceleration, got speed=${v.speed}`);
+  assert.ok(v.vz < 0);
+
+  // Sustained input converges toward maxSpeed without exceeding it
+  for (let i = 0; i < 20; i++) {
+    v = stepHorizontalVelocity(v.vx, v.vz, 0, -1, 12, 16, 18, 0.05);
+  }
+  assert.ok(v.speed <= 12.0001 && v.speed > 11.8);
+
+  // Release input -> smooth coast down toward zero
+  const coast = stepHorizontalVelocity(v.vx, v.vz, 0, 0, 12, 16, 8, 0.05);
+  assert.ok(coast.speed > 4 && coast.speed < v.speed, `Expected smooth deceleration, got ${coast.speed}`);
+
+  // Snap near zero cleanly
+  let settle = coast;
+  for (let i = 0; i < 30; i++) {
+    settle = stepHorizontalVelocity(settle.vx, settle.vz, 0, 0, 12, 16, 18, 0.05);
+  }
+  assert.equal(settle.speed, 0);
+
+  // Dynamic FOV kick remains flat at idle/walk, increases cleanly on sprint/vehicle
+  assert.equal(computeDynamicFov(48, 0, false), 48);
+  assert.equal(computeDynamicFov(48, 5.0, false), 48);
+  const sprintFov = computeDynamicFov(48, 12.0, false);
+  const carFov = computeDynamicFov(48, 24.5, true);
+  assert.ok(sprintFov > 50 && sprintFov <= 52.2);
+  assert.ok(carFov > sprintFov && carFov <= 54.5);
+});
+
+test('Index shell includes pause menu modal, speedometer HUD, mobile jump button, and compact intro layout', () => {
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(html.includes('id="pauseModal"'));
+  assert.ok(html.includes('id="btnPause"'));
+  assert.ok(html.includes('id="speedHud"'));
+  assert.ok(html.includes('id="btnJump"'));
+  assert.ok(html.includes('class="av-details"'));
+  assert.ok(html.includes('stepHorizontalVelocityES5'));
+});
+
+test('Extended Excel engine (SUMIF, COUNTIF, VLOOKUP, PMT, 8 challenges), FOOD_ENERGY=35, and modern sanitizeImport round-trip', () => {
+  assert.equal(FOOD_ENERGY, 35);
+  assert.equal(LIVE_EXCEL_CHALLENGE_COUNT, 8);
+
+  const xlCells: Record<string, number> = {
+    A2: 'SKU-01' as unknown as number,
+    B2: 18000,
+    A3: 'SKU-02' as unknown as number,
+    B3: 45000,
+    A4: 'SKU-03' as unknown as number,
+    B4: 65000,
+    A5: 'SKU-04' as unknown as number,
+    B5: 12000,
+    C2: 4,
+    C3: 18,
+    C4: 7,
+    C5: 25,
+  };
+  const rCountIf = evaluateExcelFormula('=COUNTIF(C2:C5,"<10")', xlCells);
+  assert.equal(rCountIf.ok, true);
+  if (rCountIf.ok) assert.equal(rCountIf.value, 2);
+
+  const rSumIf = evaluateExcelFormula('=SUMIF(B2:B5,">=40000")', xlCells);
+  assert.equal(rSumIf.ok, true);
+  if (rSumIf.ok) assert.equal(rSumIf.value, 110000);
+
+  const rVlookup = evaluateExcelFormula('=VLOOKUP("SKU-02",A2:B5,2,FALSE)', xlCells);
+  assert.equal(rVlookup.ok, true);
+  if (rVlookup.ok) assert.equal(rVlookup.value, 45000);
+
+  const rPmt = evaluateExcelFormula('=ROUND(PMT(0.01,12,-12000000),0)', xlCells);
+  assert.equal(rPmt.ok, true);
+  if (rPmt.ok) assert.equal(rPmt.value, 1066185);
+
+  for (let i = 0; i < LIVE_EXCEL_CHALLENGE_COUNT; i++) {
+    const ch = makeLiveExcelChallenge(() => 0.4, i);
+    assert.ok(ch.id && ch.title && Object.keys(ch.cells).length >= 2);
+  }
+
+  const imp = sanitizeImport(
+    {
+      app: 'kampus-quest',
+      v: 4,
+      data: {
+        name: 'Rina',
+        nim: '243101',
+        studyMastery: { web: 3 },
+        world: {
+          simChallenges: { web: true, man: true, ignored: 'bad' },
+          claimedMpGrants: ['grant-1', 'grant-2'],
+          npcAffinity: { dosen_tax: 8 },
+          weatherOverride: 'hujan',
+        },
+        pedagogy: {
+          srs: {
+            tax: { courseId: 'tax', attempts: 5, correct: 4, streak: 3, intervalDays: 8, ease: 2.62, weakScore: 2, lastReviewedWeek: 6 },
+            eng: { box: 3, nextWeek: 7, reps: 4 },
+          },
+          weakTopics: { tax_ter: 12 },
+        },
+      },
+    },
+    ['eng', 'tax', 'web', 'man'],
+  );
+  assert.ok(imp.state);
+  assert.deepEqual(imp.state!.world?.simChallenges, { web: true, man: true });
+  assert.deepEqual(imp.state!.world?.claimedMpGrants, ['grant-1', 'grant-2']);
+  assert.equal(imp.state!.world?.weatherOverride, 'hujan');
+  const srs = imp.state!.pedagogy?.srs as Record<string, { intervalDays?: number; weakScore?: number; attempts?: number }> | undefined;
+  assert.equal(srs?.tax?.intervalDays, 8);
+  assert.equal(srs?.tax?.weakScore, 2);
+  assert.equal(srs?.eng?.attempts, 4);
+  assert.equal(imp.state!.pedagogy?.weakTopics.tax_ter, 12);
+});
+
+test('computeTerrainHeightAt and OVERWORLD_RUKO_SPOTS align bridge, beach, foothills, and roadside clearances', async () => {
+  const ow = await import('./openWorldData.ts');
+  assert.equal(ow.computeTerrainHeightAt(0, 25), 0.10);
+  assert.ok(Math.abs(ow.computeTerrainHeightAt(0, 203) - 1.08) < 1e-6);
+  assert.ok(ow.computeTerrainHeightAt(25, 203) < 0);
+  assert.equal(ow.isInWadingWater(0, 203).inWater, false, 'Bridge deck must stay dry');
+  assert.equal(ow.isInWadingWater(25, 203).inWater, true, 'River channel beside bridge must wade');
+  assert.ok(ow.computeTerrainHeightAt(0, 441) > 0.25);
+  assert.ok(ow.computeTerrainHeightAt(0, 495) < 0);
+  for (const rk of ow.OVERWORLD_RUKO_SPOTS) {
+    for (const seg of ow.HIGHWAY_NETWORK) {
+      const inX = Math.abs(rk.x - seg.x) < seg.w / 2 + 4.5;
+      const inZ = Math.abs(rk.z - seg.z) < seg.d / 2 + 3.2;
+      assert.equal(inX && inZ, false, `Ruko ${rk.id} overlaps highway ${seg.label}`);
+    }
+    for (const out of ow.ROADSIDE_OUTPOSTS) {
+      assert.ok(Math.hypot(rk.x - out.x, rk.z - out.z) > 16, `Ruko ${rk.id} too close to outpost ${out.id}`);
+    }
+  }
+});
+
+test('Polinema Two Point Campus expansion, 100% enterable buildings, 5 engineering labs & visual simulators work accurately', async () => {
+  const ow = await import('./openWorldData.ts');
+  const cur = await import('./curriculum.ts');
+  const sim = await import('./simulations.ts');
+
+  assert.equal(ow.POLINEMA_FACILITY_BUILDINGS.length, 12);
+  assert.ok(ow.CAMPUS_NPC_SCHEDULES.length >= 24);
+  assert.ok(ow.TWO_POINT_PROP_CLUSTERS.length >= 30);
+
+  // All 8 Ruko Suhat, 12 new Polinema facilities, and neighborhood/tourism centers are enterable
+  const intIds = new Set(ow.ENTERABLE_BUILDING_CATALOG.map((b) => b.interiorId));
+  for (const b of ow.POLINEMA_FACILITY_BUILDINGS) {
+    assert.ok(intIds.has(b.interiorId), `Facility ${b.id} must have an enterable interiorId`);
+    for (const seg of ow.HIGHWAY_NETWORK) {
+      const inX = Math.abs(b.x - seg.x) < seg.w / 2 + b.hw;
+      const inZ = Math.abs(b.z - seg.z) < seg.d / 2 + b.hd;
+      assert.equal(inX && inZ, false, `Campus building ${b.id} overlaps highway ${seg.label}`);
+    }
+  }
+  for (const rk of ow.OVERWORLD_RUKO_SPOTS) {
+    assert.ok(
+      ow.ENTERABLE_BUILDING_CATALOG.some((e) => e.id === rk.id),
+      `Ruko ${rk.id} must be listed in ENTERABLE_BUILDING_CATALOG`,
+    );
+  }
+  for (const reqInt of ['balai_kos_int', 'zoo_center_int', 'ranger_arjuno_int', 'galeri_selatan_int']) {
+    assert.ok(intIds.has(reqInt), `Missing required exterior->interior entry ${reqInt}`);
+  }
+  for (const nb of ow.NEIGHBORHOOD_BLOCKS) {
+    for (const seg of ow.HIGHWAY_NETWORK) {
+      const inX = Math.abs(nb.x - seg.x) < seg.w / 2 + nb.w / 2;
+      const inZ = Math.abs(nb.z - seg.z) < seg.d / 2 + nb.d / 2;
+      assert.equal(inX && inZ, false, `Neighborhood ${nb.id} overlaps highway ${seg.label}`);
+    }
+  }
+
+  // All 12 core simulators emit visual gauge/bars/SQL schema telemetry
+  const courseIds: Array<import('./simulations.ts').CourseId> = [
+    'tax', 'lap', 'web', 'rit', 'evt', 'mkt', 'sdm', 'man', 'eth', 'civ', 'pri', 'eng',
+  ];
+  for (const cid of courseIds) {
+    const def = sim.COURSE_SIMULATORS[cid];
+    const inputs: Record<string, string | number> = {};
+    for (const f of def.fields) inputs[f.key] = f.defaultValue;
+    const out = sim.runCourseSimulation(cid, inputs);
+    assert.ok(out.visualType, `Course ${cid} must emit visualType`);
+    if (cid === 'web') {
+      assert.ok(out.schemaTables && Object.keys(out.schemaTables).length >= 3);
+    } else {
+      assert.ok(out.visualGauge && out.visualBars && out.visualBars.length >= 3, `Course ${cid} must emit gauge and bars`);
+    }
+    const cheat = cur.getCourseCheatSheet(cid);
+    assert.ok(cheat.formulas.length >= 2 && cheat.visualFlow.length >= 3);
+  }
+
+  // All 5 engineering labs & visual simulators
+  const expectedAnswers: Record<string, [string, Record<string, number>]> = {
+    it_jti: ['600', { workers: 12, latencyMs: 20, rowsK: 1000 }],
+    ts_sipil: ['120', { bebanQ: 15, bentangL: 8, mutuMpa: 25 }],
+    tm_mesin: ['100', { zIn: 20, zOut: 80, torsiIn: 25, rpmIn: 1600 }],
+    te_elektro: ['96', { volt: 24, ohm: 6, pvWp: 5000 }],
+    tk_kimia: ['0.4', { m1: 2, v1Ml: 100, v2Ml: 500 }],
+  };
+  for (const labId of cur.ENGINEERING_LAB_ORDER) {
+    const mod = cur.ENGINEERING_LAB_MODULES[labId];
+    assert.ok(mod.drills.length >= 2 && mod.comparisonCards.length >= 3);
+    const [ans, simIn] = expectedAnswers[labId];
+    assert.equal(cur.evaluateEngineeringLabAnswer(labId, ans).ok, true, `${labId} handsOn should accept ${ans}`);
+    assert.equal(cur.evaluateEngineeringLabAnswer(labId, '99999').ok, false);
+    const simRes = sim.runEngineeringSimulation(labId, simIn);
+    assert.equal(simRes.challengeSolved, true, `${labId} simulator target should solve cleanly`);
+    assert.ok(simRes.visualGauge && simRes.visualBars && simRes.visualBars.length >= 3);
+  }
+});
+
+test('Index.html ES5 script compiles, all building/shuttle cameras avoid solid walls, and wing props clear boulevards', async () => {
+  const vm = await import('node:vm');
+  const ow = await import('./openWorldData.ts');
+  const html = fs.readFileSync(path.join(process.cwd(), 'index.html'), 'utf8');
+
+  // Verify the main inline <script> compiles cleanly in ES5/VM without SyntaxError
+  const scriptMatches = [...html.matchAll(/<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/g)];
+  assert.ok(scriptMatches.length >= 2, 'Expected inline scripts in index.html');
+  const mainScript = scriptMatches[scriptMatches.length - 1][1];
+  assert.doesNotThrow(() => new vm.Script(mainScript), 'Main inline script must parse cleanly');
+
+  // Extract BUILDING_DEFS { id: ..., ret: { x, z, face } } and SHUTTLE_STOPS
+  const defStart = html.indexOf('var BUILDING_DEFS={');
+  const defEnd = html.indexOf('var BUILDINGS={};');
+  assert.ok(defStart > 0 && defEnd > defStart);
+  const defsBlock = html.slice(defStart, defEnd);
+
+  const retMap = new Map<string, { x: number; z: number; face: number }>();
+  const rowRe = /^\s*([a-z0-9_]+):\{[^}]*ret:\{x:([^,]+),z:([^,]+),face:([^}]+)\}/gm;
+  for (const m of defsBlock.matchAll(rowRe)) {
+    const id = m[1];
+    const rx = Function(`"use strict"; return (${m[2]})`)() as number;
+    const rz = Function(`"use strict"; return (${m[3]})`)() as number;
+    const rface = Function(`"use strict"; return (${m[4]})`)() as number;
+    retMap.set(id, { x: rx, z: rz, face: rface });
+  }
+
+  // Every Polinema facility must have a BUILDING_DEFS entry whose rear camera (-8.4m) is outside the building footprint
+  for (const b of ow.POLINEMA_FACILITY_BUILDINGS) {
+    const ret = retMap.get(b.interiorId);
+    assert.ok(ret, `Missing BUILDING_DEFS entry for ${b.interiorId}`);
+    const camX = ret.x - Math.sin(ret.face) * 8.4;
+    const camZ = ret.z - Math.cos(ret.face) * 8.4;
+    const insideOwnWall = Math.abs(camX - b.x) < b.hw && Math.abs(camZ - b.z) < b.hd;
+    assert.equal(insideOwnWall, false, `${b.interiorId} return camera (${camX.toFixed(1)},${camZ.toFixed(1)}) lands inside building`);
+    assert.ok(defsBlock.includes(`addIntSign`) || html.includes(`id==='${b.interiorId}'`));
+  }
+
+  // Every SHUTTLE_STOPS rear camera must stay outside all Polinema facility buildings & Two-Point pergolas/vending/picnic
+  const shStart = html.indexOf('var SHUTTLE_STOPS=[');
+  const shEnd = html.indexOf('function openShuttleMenu()');
+  assert.ok(shStart > 0 && shEnd > shStart);
+  const shBlock = html.slice(shStart, shEnd);
+  const shRe = /\{label:'([^']+)',x:([^,]+),z:([^,]+),face:([^}]+)\}/g;
+  const shuttleStops: Array<{ label: string; x: number; z: number; face: number }> = [];
+  for (const m of shBlock.matchAll(shRe)) {
+    shuttleStops.push({
+      label: m[1],
+      x: Function(`"use strict"; return (${m[2]})`)() as number,
+      z: Function(`"use strict"; return (${m[3]})`)() as number,
+      face: Function(`"use strict"; return (${m[4]})`)() as number,
+    });
+  }
+  assert.ok(shuttleStops.length >= 24);
+  for (const st of shuttleStops) {
+    const camX = st.x - Math.sin(st.face) * 8.4;
+    const camZ = st.z - Math.cos(st.face) * 8.4;
+    for (const b of ow.POLINEMA_FACILITY_BUILDINGS) {
+      const inB = Math.abs(camX - b.x) < b.hw && Math.abs(camZ - b.z) < b.hd;
+      assert.equal(inB, false, `Shuttle "${st.label}" camera (${camX.toFixed(1)},${camZ.toFixed(1)}) inside ${b.id}`);
+    }
+    for (const p of ow.TWO_POINT_PROP_CLUSTERS) {
+      if (p.kind === 'pergola' || p.kind === 'vending' || p.kind === 'picnic') {
+        assert.ok(Math.hypot(st.x - p.x, st.z - p.z) > 2.2, `Shuttle "${st.label}" overlaps prop ${p.id}`);
+      }
+    }
+  }
+
+  // Two-Point campus props must stay clear of facility buildings, portals, and wing asphalt boulevards
+  for (const p of ow.TWO_POINT_PROP_CLUSTERS) {
+    for (const b of ow.POLINEMA_FACILITY_BUILDINGS) {
+      const inB = Math.abs(p.x - b.x) < b.hw + 0.5 && Math.abs(p.z - b.z) < b.hd + 0.5;
+      assert.equal(inB, false, `Prop ${p.id} overlaps building ${b.id}`);
+      assert.ok(Math.hypot(p.x - b.portalX, p.z - b.portalZ) > 2.6, `Prop ${p.id} blocks portal of ${b.id}`);
+    }
+    assert.equal(Math.abs(p.z + 77) < 2.2 && Math.abs(p.x) < 154, false, `Prop ${p.id} blocks Boulevard Lintang Tengah`);
+    assert.equal(Math.abs(p.z + 147) < 2.3 && Math.abs(p.x) < 154, false, `Prop ${p.id} blocks Boulevard Lintang Utara`);
+  }
+});
+
+test('sanitizeImport preserves studyMastery flashcard string arrays alongside numeric counters', () => {
+  const imp = sanitizeImport(
+    {
+      app: 'kampus-quest',
+      v: 4,
+      data: {
+        name: 'Maba Adbis',
+        nim: '2431',
+        studyMastery: {
+          eng: ['eng_0', 'eng_1', 'eng_0'],
+          tax: 4,
+          man: ['man_2'],
+        },
+      },
+    },
+    ['eng', 'tax', 'man'],
+  );
+  assert.ok(imp.state);
+  assert.deepEqual(imp.state!.studyMastery?.eng, ['eng_0', 'eng_1']);
+  assert.equal(imp.state!.studyMastery?.tax, 4);
+  assert.deepEqual(imp.state!.studyMastery?.man, ['man_2']);
+});

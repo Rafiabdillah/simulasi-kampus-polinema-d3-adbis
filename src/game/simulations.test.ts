@@ -3,8 +3,14 @@ import assert from 'node:assert/strict';
 import {
   COURSE_SIMULATORS,
   CourseId,
+  ENGINEERING_SIMULATORS,
+  EngineeringLabSimId,
   runCourseSimulation,
+  runEngineeringSimulation,
   computeTerRate,
+  runSqlSandboxQuery,
+  SQL_PRESET_QUERIES,
+  toMandarinNumber,
   scoreRingTossShot,
   createFishingState,
   stepFishingTension,
@@ -14,12 +20,14 @@ import {
   stepLakeBoat,
   evaluateBasketShot2D,
   evaluateFutsalShot2D,
+  COURSE_SIM_PRESETS,
+  evaluateQuickExpression,
 } from './simulations.ts';
 import { ROADSIDE_OUTPOSTS, TRASH_BIN_SPOTS, isInWadingWater } from './openWorldData.ts';
 
 const ALL_COURSES: CourseId[] = ['eth', 'pri', 'mkt', 'lap', 'web', 'tax', 'evt', 'civ', 'rit', 'eng', 'man', 'sdm'];
 
-test('All 12 D3 Adbis Polinema courses have interactive simulators and pass default/challenge evaluation', () => {
+test('All 12 D3 Adbis courses and 5 Engineering sims have interactive simulators and NEVER auto-win on default values', () => {
   for (const cid of ALL_COURSES) {
     const def = COURSE_SIMULATORS[cid];
     assert.ok(def, `Missing simulator for ${cid}`);
@@ -31,12 +39,28 @@ test('All 12 D3 Adbis Polinema courses have interactive simulators and pass defa
     const res = runCourseSimulation(cid, defaults);
     assert.ok(res.summary.length > 5);
     assert.ok(res.lines.length >= 2);
+    assert.notEqual(res.challengeSolved, true, `Course simulator ${cid} must not auto-solve on default inputs`);
+  }
+
+  const engIds: EngineeringLabSimId[] = ['it_jti', 'ts_sipil', 'tm_mesin', 'te_elektro', 'tk_kimia'];
+  for (const eid of engIds) {
+    const edef = ENGINEERING_SIMULATORS[eid];
+    const defaults: Record<string, string | number> = {};
+    for (const f of edef.fields) defaults[f.key] = f.defaultValue;
+    const eres = runEngineeringSimulation(eid, defaults);
+    assert.notEqual(eres.challengeSolved, true, `Engineering simulator ${eid} must not auto-solve on default inputs`);
   }
 });
 
-test('Tax simulator accurately calculates PPh 21 TER and PPN 12% DPP 11/12', () => {
+test('Tax simulator accurately calculates PPh 21 TER across PMK 168/2023 brackets and PPN 12% DPP 11/12', () => {
   assert.equal(computeTerRate(5000000, 'A'), 0);
+  assert.equal(computeTerRate(7000000, 'A'), 0.0125);
   assert.equal(computeTerRate(10000000, 'A'), 0.03);
+  assert.equal(computeTerRate(15000000, 'A'), 0.06);
+  assert.equal(computeTerRate(6000000, 'B'), 0);
+  assert.equal(computeTerRate(11500000, 'B'), 0.03);
+  assert.equal(computeTerRate(6500000, 'C'), 0);
+  assert.equal(computeTerRate(15000000, 'C'), 0.055);
   const res = runCourseSimulation('tax', { bruto: 10000000, ptkp: 'A', hargaJual: 12000000 });
   assert.equal(res.metrics.pph21, 300000);
   assert.equal(res.metrics.dppLain, 11000000);
@@ -44,10 +68,61 @@ test('Tax simulator accurately calculates PPh 21 TER and PPN 12% DPP 11/12', () 
   assert.equal(res.challengeSolved, true);
 });
 
-test('Payroll & Ritel & Event simulators compute exact business formulas', () => {
-  const lapRes = runCourseSimulation('lap', { gajiPokok: 5190000, jamLembur: 6, tunjangan: 500000 });
-  assert.equal(lapRes.metrics.upahLembur, 345000);
+test('Lap, SDM Payroll, Mandarin, Kepribadian, Web SQL, Ritel, Event, Etika, Civics & English simulators enforce authentic decisions', () => {
+  const lapRes = runCourseSimulation('lap', { pendapatan: 120000000, hpp: 72000000, bebanOps: 24000000, totalAset: 200000000, liabilitas: 80000000 });
+  assert.equal(lapRes.metrics.netMarginPct, 20);
+  assert.equal(lapRes.metrics.roaPct, 12);
+  assert.equal(lapRes.metrics.der, 0.67);
   assert.equal(lapRes.challengeSolved, true);
+
+  const sdmRes = runCourseSimulation('sdm', { totalJamKerja: 640, jamEfektifPerOrg: 160, jumlahKaryawan: 4, gajiPokok: 5190000, jamLembur: 6, tunjangan: 500000 });
+  assert.equal(sdmRes.metrics.fteNeed, 4);
+  assert.equal(sdmRes.metrics.upahLembur, 345000);
+  assert.equal(sdmRes.challengeSolved, true);
+
+  const manRes = runCourseSimulation('man', { hargaRmb: 40, qty: 25, kursRmb: 2250, bulan: 11, tanggal: 28, frase: 'duoshao' });
+  assert.equal(manRes.metrics.totalRmb, 1000);
+  assert.equal(manRes.metrics.totalIdr, 2250000);
+  assert.equal(manRes.speechLang, 'zh-CN');
+  assert.ok(manRes.speechText && manRes.speechText.includes('一千'));
+  assert.equal(manRes.challengeSolved, true);
+  assert.equal(toMandarinNumber(105).hanzi, '一百零五');
+
+  const priRes = runCourseSimulation('pri', { jamQ1: 8, jamQ2: 24, jamQ34: 8, gayaKomunikasi: 'asertif', skorGrooming: 90 });
+  assert.equal(priRes.metrics.q2SharePct, 60);
+  assert.equal(priRes.metrics.readinessScore, 82);
+  assert.equal(priRes.challengeSolved, true);
+
+  const webRes = runCourseSimulation('web', { query: 'SELECT nama, harga, stok FROM produk WHERE stok < 20 ORDER BY stok ASC', minMargin: 15000 });
+  assert.equal(webRes.metrics.rowCount, 2);
+  assert.equal(webRes.challengeSolved, true);
+  assert.ok(SQL_PRESET_QUERIES.length >= 4);
+
+  const ethBad = runCourseSimulation('eth', { keputusanSuap: 'terima_parsial', statusKontrak: 'lengkap_1320', transparansi: 100, k3: 100 });
+  assert.notEqual(ethBad.challengeSolved, true);
+  const ethGood = runCourseSimulation('eth', { keputusanSuap: 'tolak_lapor', statusKontrak: 'lengkap_1320', transparansi: 90, k3: 90 });
+  assert.equal(ethGood.challengeSolved, true);
+
+  const civBad = runCourseSimulation('civ', { biayaLokal: 75000000, biayaImpor: 25000000, mekanismePbj: 'penunjukan_tertutup' });
+  assert.notEqual(civBad.challengeSolved, true);
+  const civGood = runCourseSimulation('civ', { biayaLokal: 75000000, biayaImpor: 25000000, mekanismePbj: 'ekatalog_terbuka' });
+  assert.equal(civGood.challengeSolved, true);
+
+  const engBad = runCourseSimulation('eng', { usdBase: 100, qty: 10, kurs: 16000, toneStyle: 'casual_slang' });
+  assert.notEqual(engBad.challengeSolved, true);
+  const engGood = runCourseSimulation('eng', { usdBase: 100, qty: 10, kurs: 16000, toneStyle: 'diplomatic_formal' });
+  assert.equal(engGood.challengeSolved, true);
+
+  const aggSql = runSqlSandboxQuery('SELECT kategori, COUNT(*) FROM produk GROUP BY kategori');
+  assert.equal(aggSql.ok, true);
+  assert.equal(aggSql.rows.length, 3);
+
+  const blockedSql = runSqlSandboxQuery('DROP TABLE produk');
+  assert.equal(blockedSql.ok, false);
+  assert.match(blockedSql.error || '', /read-only/i);
+
+  const badSql = runSqlSandboxQuery('SELECT nama FROM tidak_ada');
+  assert.equal(badSql.ok, false);
 
   const ritRes = runCourseSimulation('rit', { biayaTetap: 6000000, hargaJual: 50000, biayaVar: 30000, jualHarian: 25, leadTime: 4 });
   assert.equal(ritRes.metrics.bepUnit, 300);
@@ -100,8 +175,27 @@ test('Mini-game physics: Ring Toss, Fishing Tension, Darts, Waste Sort, Lake Boa
 test('Open-world roadside outposts, trash bins, and water wading zones are valid', () => {
   assert.ok(ROADSIDE_OUTPOSTS.length >= 4);
   assert.ok(TRASH_BIN_SPOTS.length >= 4);
-  assert.equal(isInWadingWater(0, 282).zone, 'pantai');
-  assert.equal(isInWadingWater(20, -64).zone, 'danau');
-  assert.equal(isInWadingWater(20, -60).inWater, false); // On Jembatan Cinta bridge!
-  assert.equal(isInWadingWater(0, 14).inWater, false);
+  assert.equal(isInWadingWater(0, 495).zone, 'pantai');
+  assert.equal(isInWadingWater(35, -114).zone, 'danau');
+  assert.equal(isInWadingWater(35, -105).inWater, false); // On Jembatan Cinta bridge!
+  assert.equal(isInWadingWater(0, 24.5).inWater, false);
+});
+
+test('All 12 courses have 3 Scenario Presets, Target preset solves challenge, and formulaBreakdown + evaluateQuickExpression work safely', () => {
+  for (const cid of ALL_COURSES) {
+    const presets = COURSE_SIM_PRESETS[cid];
+    assert.ok(presets && presets.length === 3, `${cid} must define 3 scenario presets`);
+    const targetPreset = presets.find((p) => p.id === 'target');
+    assert.ok(targetPreset, `${cid} must include target preset`);
+    const res = runCourseSimulation(cid, targetPreset.values);
+    assert.equal(res.challengeSolved, true, `${cid} target preset must solve course challenge`);
+    assert.ok(Array.isArray(res.formulaBreakdown) && res.formulaBreakdown.length >= 2, `${cid} must expose formulaBreakdown`);
+    assert.ok(typeof res.contextualHint === 'string' && res.contextualHint.length > 5, `${cid} must expose contextualHint`);
+    assert.ok(res.statusTag === 'optimal' || res.statusTag === 'caution' || res.statusTag === 'critical');
+  }
+
+  assert.equal(evaluateQuickExpression('12000000 / (15000 - 9000)').value, 2000);
+  assert.equal(evaluateQuickExpression('10000000 * (11/12) * 0.12').value, 1100000);
+  assert.equal(evaluateQuickExpression('alert(1)').ok, false);
+  assert.equal(evaluateQuickExpression('10 / 0').ok, false);
 });
