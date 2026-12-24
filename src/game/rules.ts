@@ -4,6 +4,9 @@
 import { defaultBusinessAcademyState, sanitizeBusinessAcademyState } from './businessAcademy.ts';
 import { defaultBusinessVentureState, sanitizeBusinessVentureState } from './businessVenture.ts';
 import { sanitizeChapterRewardsClaimed } from './campaignFlow.ts';
+import { sanitizeStoryChoices, sanitizeJournalEntries, sanitizeDailyCastInteractions } from './campusStoryEngine.ts';
+import { sanitizeGasingState } from './gasingPedagogy.ts';
+import { sanitizeFightingStats } from './fightingEngine.ts';
 import { TOTAL_PROGRAM_SEMESTERS, MIN_PKL_SEMESTER } from './kurikulum.ts';
 
 export interface GradeTier {
@@ -71,7 +74,14 @@ export interface SaveState {
   stamps?: string[];
   studyMastery?: Record<string, unknown>;
   world?: Record<string, unknown>;
-  pedagogy?: { srs: Record<string, unknown>; weakTopics: Record<string, unknown> };
+  pedagogy?: {
+    srs: Record<string, unknown>;
+    weakTopics: Record<string, unknown>;
+    gasingSolved?: Record<string, boolean>;
+    gasingCritAck?: Record<string, boolean>;
+    gasingStreak?: number;
+    gasingBestStreak?: number;
+  };
 }
 
 export interface LabQuestion {
@@ -1351,6 +1361,9 @@ export function sanitizeImport(raw: unknown, courseIds: string[]): { error?: str
       npcAffinity: {},
       reputation: 15,
       dayIndex: 0,
+      kosTier: 0,
+      bizhubTier: 0,
+      bizhubLastClaimDay: -1,
       weatherOverride: null,
       dailyStats: { steps: 0, studied: 0, earned: 0, spent: 0, animalsFed: 0, ridesPlayed: 0 },
       zooFedAnimals: {},
@@ -1439,7 +1452,10 @@ export function sanitizeImport(raw: unknown, courseIds: string[]): { error?: str
       wOut.npcAffinity = aff;
     }
     wOut.reputation = numIn(w0.reputation, 0, 99999, 15, true);
-    wOut.dayIndex = numIn(w0.dayIndex, 0, 6, 0, true);
+    wOut.dayIndex = numIn(w0.dayIndex, 0, 99999, 0, true);
+    wOut.kosTier = numIn(w0.kosTier, 0, 3, 0, true);
+    wOut.bizhubTier = numIn(w0.bizhubTier, 0, 3, 0, true);
+    wOut.bizhubLastClaimDay = numIn(w0.bizhubLastClaimDay, -1, 99999, -1, true);
     if (w0.weatherOverride === 'cerah' || w0.weatherOverride === 'berawan' || w0.weatherOverride === 'hujan') {
       wOut.weatherOverride = w0.weatherOverride;
     } else {
@@ -1500,6 +1516,10 @@ export function sanitizeImport(raw: unknown, courseIds: string[]): { error?: str
     wOut.tutorialRewardClaimed = !!w0.tutorialRewardClaimed;
     wOut.firstDayRewardClaimed = !!w0.firstDayRewardClaimed;
     wOut.chapterRewardsClaimed = sanitizeChapterRewardsClaimed(w0.chapterRewardsClaimed);
+    wOut.storyChoices = sanitizeStoryChoices(w0.storyChoices);
+    wOut.journalEntries = sanitizeJournalEntries(w0.journalEntries);
+    wOut.dailyCastInteractions = sanitizeDailyCastInteractions(w0.dailyCastInteractions);
+    wOut.fightingStats = sanitizeFightingStats(w0.fightingStats);
     if (w0.a11y && typeof w0.a11y === 'object') {
       const a0 = w0.a11y as Record<string, unknown>;
       wOut.a11y = {
@@ -1549,6 +1569,11 @@ export function sanitizeImport(raw: unknown, courseIds: string[]): { error?: str
       }
       o.pedagogy!.weakTopics = wt;
     }
+    const gsClean = sanitizeGasingState(p0);
+    o.pedagogy!.gasingSolved = gsClean.gasingSolved;
+    o.pedagogy!.gasingCritAck = gsClean.gasingCritAck;
+    o.pedagogy!.gasingStreak = gsClean.gasingStreak;
+    o.pedagogy!.gasingBestStreak = gsClean.gasingBestStreak;
   }
   const dBest = (d.best || {}) as Record<string, unknown>;
   const dScores = (d.scores || {}) as Record<string, unknown>;

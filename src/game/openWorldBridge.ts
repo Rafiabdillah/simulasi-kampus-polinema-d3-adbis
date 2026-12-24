@@ -17,6 +17,9 @@ import * as owTutorial from './tutorialSystem.ts';
 import * as owFirstDay from './firstDayMission.ts';
 import * as owCampaign from './campaignFlow.ts';
 import * as owKurikulum from './kurikulum.ts';
+import * as owGasing from './gasingPedagogy.ts';
+import * as owStory from './campusStoryEngine.ts';
+import * as owFighting from './fightingEngine.ts';
 import { openWorldAudio, VOICE_PROFILES, BGM_PATTERNS, BGM_MOOD_PRESETS } from './audioSystem.ts';
 
 declare global {
@@ -38,6 +41,9 @@ declare global {
       firstDay: typeof owFirstDay;
       campaign: typeof owCampaign;
       kurikulum: typeof owKurikulum;
+      gasing: typeof owGasing;
+      story: typeof owStory;
+      fighting: typeof owFighting;
       audio: typeof openWorldAudio;
       VOICE_PROFILES: typeof VOICE_PROFILES;
       BGM_PATTERNS: typeof BGM_PATTERNS;
@@ -64,6 +70,9 @@ if (typeof window !== 'undefined') {
     firstDay: owFirstDay,
     campaign: owCampaign,
     kurikulum: owKurikulum,
+    gasing: owGasing,
+    story: owStory,
+    fighting: owFighting,
     audio: openWorldAudio,
     VOICE_PROFILES,
     BGM_PATTERNS,
@@ -74,4 +83,4 @@ if (typeof window !== 'undefined') {
   } catch (_e) {}
 }
 
-export { owData, owCurr, owSim, owRules, owPhysics, owSystems, owAlive, owPerf, owBusiness, owVenture, owLearning, owUx, owTutorial, owFirstDay, owCampaign, owKurikulum, openWorldAudio, BGM_MOOD_PRESETS };
+export { owData, owCurr, owSim, owRules, owPhysics, owSystems, owAlive, owPerf, owBusiness, owVenture, owLearning, owUx, owTutorial, owFirstDay, owCampaign, owKurikulum, owGasing, owStory, owFighting, openWorldAudio, BGM_MOOD_PRESETS };

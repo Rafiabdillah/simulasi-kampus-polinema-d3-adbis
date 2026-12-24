@@ -649,3 +649,133 @@ test('computeInterconnectedEconomySummary and sanitizeImport preserve Warung Lif
   assert.equal(bv.billsPaidDay, 2);
 });
 
+test('sanitizeImport preserves monotonic dayIndex and housing/booth tiers', () => {
+  const validIds = COURSE_TO_BUSINESS_LINKS.map((c) => c.courseId);
+  const imp = sanitizeImport(
+    {
+      app: 'kampus-quest',
+      v: SCHEMA_V,
+      data: {
+        name: 'Bima',
+        nim: '2432610123',
+        sem: { week: 5, money: 300000 },
+        world: {
+          dayIndex: 14,
+          kosTier: 2,
+          bizhubTier: 3,
+          bizhubLastClaimDay: 14,
+          businessVenture: defaultBusinessVentureState(),
+        },
+      },
+    },
+    validIds,
+  );
+  const w = imp.state?.world as Record<string, unknown> | undefined;
+  assert.ok(w);
+  assert.equal(w.dayIndex, 14, 'dayIndex must not clamp to 6 on export/import');
+  assert.equal(w.kosTier, 2);
+  assert.equal(w.bizhubTier, 3);
+  assert.equal(w.bizhubLastClaimDay, 14);
+});
+
+test('computeBreakEvenMetrics reflects cleanliness, rating, equipCondition, and supplierDebt', () => {
+  const cleanV: BusinessVentureState = {
+    ...defaultBusinessVentureState(),
+    cleanliness: 95,
+    rating: 4.8,
+    equipCondition: 95,
+    supplierDebt: 0,
+  };
+  const dirtyDebtV: BusinessVentureState = {
+    ...cleanV,
+    cleanliness: 30,
+    rating: 2.0,
+    equipCondition: 25,
+    supplierDebt: 50000,
+  };
+  const mClean = computeBreakEvenMetrics({ venture: cleanV, dayIndex: 0, todIdx: 0, weatherKind: 'cerah' });
+  const mDirty = computeBreakEvenMetrics({ venture: dirtyDebtV, dayIndex: 0, todIdx: 0, weatherKind: 'cerah' });
+
+  assert.ok(mDirty.projectedDemandUnits < mClean.projectedDemandUnits, 'Dirty/low-rating warung lowers projected demand');
+  assert.ok(mDirty.effectiveHpp > mClean.effectiveHpp, 'Worn equipment increases effective HPP waste');
+  assert.equal(mDirty.totalFixedCost - mClean.totalFixedCost, Math.round(50000 * 0.02), 'Supplier debt adds 2% interest to fixed cost');
+  assert.ok(mDirty.projectedNetProfit < mClean.projectedNetProfit);
+});
+
+test('serveWarungCustomerOrder applies academyModulesCount and kasir_digital hppWasteReduction', () => {
+  const qrisOrd = {
+    id: 'ord_qris_1',
+    buyerName: 'Citra (AB)',
+    buyerRole: 'Mahasiswa' as const,
+    units: 2,
+    unitPrice: 18000,
+    orderTotal: 36000,
+    payMethod: 'qris' as const,
+    cashPaid: 36000,
+    expectedChange: 0,
+    patienceSec: 40,
+    maxPatienceSec: 40,
+    moodEmoji: '😊',
+    createdDay: 1,
+  };
+  const baseV: BusinessVentureState = { ...defaultBusinessVentureState(), stockUnits: 20, queueOrders: [qrisOrd], hiredStaff: {} };
+  const staffV: BusinessVentureState = { ...baseV, hiredStaff: { kasir_digital: 1 } };
+
+  const rBase = serveWarungCustomerOrder({
+    venture: baseV,
+    orderId: 'ord_qris_1',
+    changeGiven: 0,
+    playerMoney: 50000,
+    academyModulesCount: 0,
+    dayIndex: 1,
+  });
+  const rBoost = serveWarungCustomerOrder({
+    venture: staffV,
+    orderId: 'ord_qris_1',
+    changeGiven: 0,
+    playerMoney: 50000,
+    academyModulesCount: 12,
+    dayIndex: 1,
+  });
+  assert.equal(rBase.ok, true);
+  assert.equal(rBoost.ok, true);
+  assert.ok(rBoost.netProfit > rBase.netProfit, 'Academy modules + kasir_digital must reduce HPP and raise netProfit');
+});
+
+test('stepLiveBusinessTick degrades hygiene/equipment, tracks customersServedTotal, and reacts to dirty state', () => {
+  const cleanV: BusinessVentureState = {
+    ...defaultBusinessVentureState(),
+    shopOpen: true,
+    stockUnits: 25,
+    cleanliness: 92,
+    equipCondition: 95,
+    rating: 4.5,
+    liveTickAccum: 0,
+    customersServedTotal: 0,
+  };
+  const rSale = stepLiveBusinessTick({
+    venture: cleanV,
+    playerMoney: 50000,
+    dtSec: 12,
+    dayIndex: 1,
+    seed: 10,
+  });
+  assert.ok(rSale.soldEvent, 'Expected a live sale with dtSec=12');
+  assert.ok((rSale.venture.cleanliness ?? 92) < 92, 'Live sale should degrade cleanliness');
+  assert.ok((rSale.venture.equipCondition ?? 95) < 95, 'Live sale should degrade equipCondition');
+  assert.equal(rSale.venture.customersServedTotal, 1, 'Live sale should increment customersServedTotal');
+
+  // Dirty + low rating slows down order speed (accumulated time below threshold for dtSec=5)
+  const dirtyV: BusinessVentureState = {
+    ...cleanV,
+    cleanliness: 20,
+    rating: 1.5,
+    liveTickAccum: 0,
+  };
+  const rDirty = stepLiveBusinessTick({ venture: dirtyV, playerMoney: 50000, dtSec: 6.0, dayIndex: 1, seed: 10 });
+  const rCleanFast = stepLiveBusinessTick({ venture: cleanV, playerMoney: 50000, dtSec: 6.0, dayIndex: 1, seed: 10 });
+  assert.equal(rDirty.soldEvent, null, 'Dirty low-rating stall should have slower order interval');
+  assert.ok(rCleanFast.soldEvent !== null, 'Clean high-rating stall should sell within 6s');
+});
+
+

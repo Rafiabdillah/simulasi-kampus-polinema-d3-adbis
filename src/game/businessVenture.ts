@@ -1311,18 +1311,25 @@ export function computeBreakEvenMetrics(params: {
   const marketCond = getActiveMarketCondition(params.dayIndex || 0, params.todIdx || 0, v.activeVentureId);
   const affDisc = getSupplierAffinityDiscountPct(params.supplierAffinity || 0);
   const totalHppDisc = Math.min(0.38, bonuses.hppDiscountPct + affDisc * 0.7 + staffBon.hppWasteReduction);
+  const cleanPct = Math.max(0, Math.min(100, v.cleanliness ?? 92));
+  const equipPct = Math.max(0, Math.min(100, v.equipCondition ?? 95));
+  const ratingVal = Math.max(1, Math.min(5, v.rating ?? 4.2));
+  const hygieneFactor = cleanPct >= 75 ? 1.05 : cleanPct >= 45 ? 0.94 : 0.78;
+  const ratingFactor = 0.78 + ((ratingVal - 1) / 4) * 0.36;
+  const equipWastePct = equipPct >= 70 ? 0 : equipPct >= 40 ? 0.06 : 0.14;
 
   const effectiveUnitPrice = Math.max(1000, Math.round(v.unitPrice * strat.priceMult));
-  const effectiveHpp = Math.round(tpl.baseHpp * (1 - totalHppDisc) * marketCond.effectiveHppMult);
+  const effectiveHpp = Math.round(tpl.baseHpp * (1 - totalHppDisc + equipWastePct) * marketCond.effectiveHppMult);
   const contributionMargin = effectiveUnitPrice - effectiveHpp;
   const marginPct = effectiveUnitPrice > 0 ? Math.round((contributionMargin / effectiveUnitPrice) * 100) : 0;
 
   const outletCount = Math.max(1, Math.min(4, Math.round(v.outletCount || 1)));
   const loanInterest = Math.round((v.loanBalance || 0) * BUSINESS_LOAN_RATE_PER_SHIFT);
+  const debtInterest = Math.round((v.supplierDebt || 0) * 0.02);
   const baseFixed = Math.round(
     tpl.fixedShiftCost * (1 - Math.min(0.45, bonuses.fixedCostDiscountPct + staffBon.fixedCostReduction))
   );
-  const totalFixedCost = baseFixed + strat.fixedCostDelta + staffBon.totalWagePerShift + loanInterest + (outletCount - 1) * 9000;
+  const totalFixedCost = baseFixed + strat.fixedCostDelta + staffBon.totalWagePerShift + loanInterest + debtInterest + (outletCount - 1) * 9000;
   const bepUnits = contributionMargin > 0 ? Math.ceil(totalFixedCost / contributionMargin) : 999;
 
   const priceRatio = Math.max(0.55, v.unitPrice / Math.max(1000, tpl.marketAnchorPrice));
@@ -1349,7 +1356,9 @@ export function computeBreakEvenMetrics(params: {
         strat.demandMult *
         (1 + (outletCount - 1) * 0.55) *
         staffBon.demandMultiplier *
-        marketCond.effectiveDemandMult
+        marketCond.effectiveDemandMult *
+        hygieneFactor *
+        ratingFactor
     )
   );
   const estRev = projectedDemandUnits * effectiveUnitPrice;
@@ -1551,6 +1560,13 @@ export function stepLiveBusinessTick(params: {
   const weatherFactor = params.weatherKind === 'hujan' ? (curV.activeVentureId === 'kopi_vokasi' ? 1.15 : 0.88) : params.weatherKind === 'cerah' ? 1.08 : 1.0;
   const eventFactor = params.seasonalEventId === 'bazar_bizhub' ? 1.32 : 1.0;
 
+  const cleanPct = Math.max(0, Math.min(100, curV.cleanliness ?? 92));
+  const equipPct = Math.max(0, Math.min(100, curV.equipCondition ?? 95));
+  const ratingVal = Math.max(1, Math.min(5, curV.rating ?? 4.2));
+  const hygieneFactor = cleanPct >= 75 ? 1.05 : cleanPct >= 45 ? 0.94 : 0.78;
+  const ratingFactor = 0.78 + ((ratingVal - 1) / 4) * 0.36;
+  const equipWastePct = equipPct >= 70 ? 0 : equipPct >= 40 ? 0.06 : 0.14;
+
   const speedPower =
     elasticity *
     (1 + curV.marketingLevel * 0.14) *
@@ -1561,7 +1577,9 @@ export function stepLiveBusinessTick(params: {
     strat.demandMult *
     marketCond.effectiveDemandMult *
     weatherFactor *
-    eventFactor;
+    eventFactor *
+    hygieneFactor *
+    ratingFactor;
 
   // Interval between live customer orders: 3.0s to 10.5s
   const intervalSec = Math.max(3.0, Math.min(10.5, 7.2 / Math.max(0.45, speedPower)));
@@ -1584,7 +1602,7 @@ export function stepLiveBusinessTick(params: {
 
   const affDisc = getSupplierAffinityDiscountPct(params.supplierAffinity || 0);
   const totalHppDisc = Math.min(0.38, bonuses.hppDiscountPct + affDisc * 0.7 + staffBon.hppWasteReduction);
-  const effectiveHpp = Math.round(tpl.baseHpp * (1 - totalHppDisc) * marketCond.effectiveHppMult);
+  const effectiveHpp = Math.round(tpl.baseHpp * (1 - totalHppDisc + equipWastePct) * marketCond.effectiveHppMult);
   const effectiveUnitPrice = Math.max(1000, Math.round(curV.unitPrice * strat.priceMult));
 
   const revenue = units * effectiveUnitPrice;
@@ -1620,6 +1638,9 @@ export function stepLiveBusinessTick(params: {
     todayRevenue: (curV.todayRevenue || 0) + revenue,
     todayProfit: (curV.todayProfit || 0) + netProfit,
     todayTax: (curV.todayTax || 0) + pphFinal,
+    cleanliness: Math.max(12, cleanPct - Math.min(4, units)),
+    equipCondition: Math.max(15, equipPct - 1),
+    customersServedTotal: (curV.customersServedTotal || 0) + 1,
     recentSales: nextRecent,
   };
 
@@ -2077,6 +2098,7 @@ export function serveWarungCustomerOrder(params: {
   changeGiven: number;
   playerMoney: number;
   bestStars?: Record<string, number>;
+  academyModulesCount?: number;
   supplierAffinity?: number;
   dayIndex?: number;
   todIdx?: number;
@@ -2107,11 +2129,16 @@ export function serveWarungCustomerOrder(params: {
   }
 
   const tpl = VENTURE_TEMPLATES[v.activeVentureId];
-  const bonuses = computeCourseBusinessBonuses(params.bestStars, 0);
+  const bonuses = computeCourseBusinessBonuses(params.bestStars, params.academyModulesCount || 0);
+  const staffBon = computeStaffBonuses(v.hiredStaff);
   const affDisc = getSupplierAffinityDiscountPct(params.supplierAffinity || 0);
   const mktCond = getActiveMarketCondition(params.dayIndex || 0, params.todIdx || 0, v.activeVentureId);
   const equipWastePct = (v.equipCondition ?? 95) >= 70 ? 0 : (v.equipCondition ?? 95) >= 40 ? 0.06 : 0.14;
-  const effHpp = Math.round(tpl.baseHpp * (1 - Math.min(0.38, bonuses.hppDiscountPct + affDisc * 0.7) + equipWastePct) * mktCond.effectiveHppMult);
+  const effHpp = Math.round(
+    tpl.baseHpp *
+      (1 - Math.min(0.38, bonuses.hppDiscountPct + affDisc * 0.7 + staffBon.hppWasteReduction) + equipWastePct) *
+      mktCond.effectiveHppMult
+  );
 
   let outcome: 'exact' | 'qris' | 'overchange' | 'shortchange' = 'exact';
   let tipBonus = 0;

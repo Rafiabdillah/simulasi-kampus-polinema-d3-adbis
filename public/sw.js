@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kampus-quest-v7-offline';
+const CACHE_NAME = 'kampus-quest-v15-offline';
 const STATIC_ASSETS = [
   './',
   './index.html',
